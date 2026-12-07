@@ -102,6 +102,9 @@
             // extension storage, not in rumble.com's localStorage, so clearing
             // the site's data does not take it along.
             activityStorage: true,
+            // SponsorBlock 'community' mode talks to the user's own segment
+            // server through the background worker, which a userscript lacks.
+            segmentServer: true,
         }),
         storage,
         fetch: (...args) => fetch(...args),

@@ -686,6 +686,16 @@
             min-height: 26px; padding: 0 9px;
             border-radius: 6px; font-size: 10px; font-weight: 700; letter-spacing: 0.04em; white-space: nowrap; flex-shrink: 0;
         }
+        /* One-off helpers under a field (Generate, Test connection). */
+        .settings-item-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+        .settings-item-action {
+            min-height: 28px; padding: 0 11px;
+            border-radius: 6px; font-size: 11px; font-weight: 700; white-space: nowrap; flex-shrink: 0;
+        }
+        .settings-item-action-result { color: var(--text-muted); font-size: 11px; line-height: 1.5; flex: 1; min-width: 0; }
+        .settings-item-action-result:empty { display: none; }
+        .settings-item-action-result.is-ok { color: rgba(166, 227, 161, 0.95); }
+        .settings-item-action-result.is-error { color: rgba(243, 139, 168, 0.95); }
 
         input:focus-visible, select:focus-visible, textarea:focus-visible {
             outline: none; box-shadow: var(--focus-ring); border-color: var(--accent-border);
@@ -862,7 +872,7 @@
             <div class="credential-export-option">
                 <input id="export-include-credentials" type="checkbox" autocomplete="off" aria-describedby="export-credentials-warning">
                 <label for="export-include-credentials">Include credentials in exported backups</label>
-                <p class="credential-export-warning" id="export-credentials-warning">Off by default. Turning this on includes the usable Discord webhook, GitHub token, Gist ID, and Live Stream API URL. Keep the exported file private.</p>
+                <p class="credential-export-warning" id="export-credentials-warning">Off by default. Turning this on includes the usable Discord webhook, GitHub token, Gist ID, Live Stream API URL and segment server submitter ID. Keep the exported file private.</p>
             </div>
 
             <div class="status" id="status" role="status" aria-live="polite"></div>

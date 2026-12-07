@@ -412,6 +412,9 @@
             // No privileged background, so probes stay on the page origin
             // and live or die by the CDN CORS headers.
             proxiedMediaProbe: false,
+            // Segment-server sharing needs the extension's background worker;
+            // the userscript keeps SponsorBlock segments local-only.
+            segmentServer: false,
         }),
         storage,
         fetch: platformFetch,

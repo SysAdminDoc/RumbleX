@@ -17,7 +17,7 @@
 | **Downloads that explain themselves** | Save direct MP4, convert HLS, export clips, batch a feed, or queue a channel. When something fails, RumbleX names the failed stage and gives you a useful next step. |
 | **Your own visual system** | Choose from seven complete themes, three density levels, an optional ambient player, and layouts that hold up from a narrow side panel to a wide display. |
 | **Better live chat and comments** | Keep paid messages, block noisy users, remove repeated spam, highlight keywords, sort comments, and export the conversation. |
-| **Privacy you can inspect** | No telemetry, remote configuration, or RumbleX account. Settings, watch activity, bookmarks, diagnostics, and undo snapshots stay in your browser. |
+| **Privacy you can inspect** | No telemetry, remote configuration, or RumbleX account. Settings, watch activity, bookmarks, diagnostics, and undo snapshots stay in your browser. SponsorBlock segment sharing is off unless you turn it on, and then it talks only to the server address you enter. |
 
 ## See it before you install
 
@@ -244,7 +244,7 @@ Live chat got the things every other chat platform already has, and rants became
 - **Hide Premium**. Hide premium/PPV videos via CSS `:has()`
 - **Shorts Filter**. Hide Shorts cards from all feeds
 - **Platform Cleanup**. Optionally redirect the dedicated Shorts feed, hide Rumble Wallet tip controls, and remove Premium/Perplexity promos
-- **SponsorBlock**. Per-video local segments with auto-skip (sponsor / intro / outro / selfpromo / interaction), progress-bar markers, JSON import + export, and an opt-in trim that keeps marked segments out of downloads
+- **SponsorBlock**. Per-video local segments with auto-skip (sponsor / intro / outro / selfpromo / interaction), progress-bar markers, JSON import + export, and an opt-in trim that keeps marked segments out of downloads. The extension can also share segments with a SponsorBlock-compatible server you run yourself. Turn on **Segment Server Sharing** and fill in **Segment Server Address** in Options. Lookups send a short hash instead of the Rumble link, and your segments only go out when you press **Send to my server**.
 
 ### Video Player
 - **Theater Split**. Fullscreen video with a resizable side panel. Live Chat or Comments fills the panel, with Download available in its own tab. Live streams and recorded videos each remember where you left the divider and whether you closed Theater, so a chat-heavy live layout and a video-first recording layout don't overwrite each other. After you close it, Rumble's own theater button opens it again. Turn on **Per-Channel Theater Layout** to give a channel its own layout, and reset **Theater Layout Memory** in Options to go back to the Split Ratio default.

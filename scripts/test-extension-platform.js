@@ -71,6 +71,7 @@ async function testFirefoxBrowserNamespace() {
     assert.equal(platform.capabilities.requestBlockingMode, 'firefox-webrequest');
     assert.equal(platform.capabilities.requestBlockingRules, 7);
     assert.equal(platform.capabilities.streamingFileSave, false);
+    assert.equal(platform.capabilities.segmentServer, true);
 }
 
 async function testChromiumCallbackNamespace() {
@@ -112,6 +113,7 @@ async function testChromiumCallbackNamespace() {
     assert.equal(platform.capabilities.requestBlockingMode, 'chromium-dnr');
     assert.equal(platform.capabilities.requestBlockingRules, 7);
     assert.equal(platform.capabilities.streamingFileSave, true);
+    assert.equal(platform.capabilities.segmentServer, true);
 }
 
 Promise.all([testFirefoxBrowserNamespace(), testChromiumCallbackNamespace()]).then(() => {

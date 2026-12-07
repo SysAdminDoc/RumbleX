@@ -16876,6 +16876,15 @@ const SponsorBlockRX = {
     // undid. Cleared on destroy so a re-enable behaves like a fresh visit.
     _suppressed: new Set(),
     _noticed: new Set(),
+    // 'community' mode only: segments the user's own server returned for this
+    // video. Held in memory, never written into sponsorSegments, and dropped
+    // on destroy. `_serverSegments` is `_serverRaw` minus copies of segments
+    // already marked locally.
+    _serverRaw: [],
+    _serverSegments: [],
+    _serverVideo: null,
+    _serverNote: '',
+    _sendBusy: false,
 
     _css: `
         .rx-sb-markers {
@@ -16936,6 +16945,19 @@ const SponsorBlockRX = {
             font-size: 10px; padding: 1px 4px;
         }
         .rx-sb-item button { background: transparent; border: none; color: var(--rx-red, #f38ba8); cursor: pointer; }
+        .rx-sb-segment.is-server {
+            background-image: repeating-linear-gradient(90deg, transparent 0 4px, rgba(0,0,0,0.35) 4px 6px);
+        }
+        .rx-sb-server-status { font: 600 10px/1.4 system-ui, sans-serif; color: var(--rx-subtext, #a6adc8); margin-bottom: 6px; }
+        .rx-sb-server-status:empty { display: none; }
+        .rx-sb-item.is-server { opacity: 0.9; }
+        .rx-sb-item .rx-sb-category { color: var(--rx-subtext, #a6adc8); }
+        .rx-sb-tag {
+            border: 1px solid color-mix(in srgb, var(--rx-accent, #89b4fa) 50%, transparent); border-radius: 4px;
+            color: var(--rx-accent, #89b4fa); padding: 1px 5px; font: 700 9px/1.3 system-ui, sans-serif;
+            text-transform: uppercase;
+        }
+        .rx-sb-btn:disabled { opacity: 0.6; cursor: default; }
     `,
 
     _videoKey() {
@@ -16956,6 +16978,142 @@ const SponsorBlockRX = {
         const all = Settings.get('sponsorSegments') || {};
         all[key] = this._segments;
         Settings.set('sponsorSegments', all);
+        // A local edit can make a server copy redundant, or stop it being one.
+        this._mergeServer();
+    },
+
+    // Community mode needs the extension's background worker (userscripts
+    // have none), the mode switched on, and an address. Without all three,
+    // nothing is requested and the feature is exactly the local one.
+    _serverEnabled() {
+        return !!RXPlatform.capabilities?.segmentServer
+            && Settings.get('segmentSkipMode') === 'community'
+            && !!Settings.get('segmentServerUrl');
+    },
+
+    _canSend() {
+        return this._serverEnabled() && !!Settings.get('segmentSubmitterId');
+    },
+
+    _allSegments() {
+        if (!this._serverSegments.length) return this._segments;
+        return [...this._segments, ...this._serverSegments].sort((a, b) => a.start - b.start);
+    },
+
+    // Drops a server segment that repeats a local one (same category, both
+    // ends within a second), so it is neither listed nor skipped twice.
+    _mergeServer() {
+        const local = this._segments;
+        this._serverSegments = this._serverRaw.filter((s) => !local.some((l) =>
+            (l.category || 'sponsor') === s.category
+            && Math.abs(l.start - s.start) < 1
+            && Math.abs(l.end - s.end) < 1));
+    },
+
+    _cleanServerSegments(list) {
+        const shared = new Set(RXSettingsSchema.SEGMENT_SERVER_CATEGORIES);
+        const out = [];
+        for (const s of Array.isArray(list) ? list : []) {
+            if (out.length >= 200) break;
+            const start = Number(s?.start);
+            const end = Number(s?.end);
+            if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) continue;
+            if (!shared.has(s?.category)) continue;
+            out.push({ start, end, category: s.category, uuid: String(s.uuid || ''), server: true });
+        }
+        return out.sort((a, b) => a.start - b.start);
+    },
+
+    _setServerNote(text) {
+        this._serverNote = text || '';
+        const el = this._panel?.querySelector('.rx-sb-server-status');
+        if (el) el.textContent = this._serverNote;
+    },
+
+    // One lookup per video. A failure only changes the status line; local
+    // segments keep skipping whatever the server does.
+    async _lookupServer() {
+        const videoId = this._videoKey();
+        if (!videoId || this._serverVideo === videoId || !this._serverEnabled()) return;
+        this._serverVideo = videoId;
+        const generation = this._rxLifecycleGeneration;
+        this._setServerNote(rxT('sbServerChecking', 'Checking your segment server…'));
+        let response = null;
+        try {
+            response = await RXPlatform.sendMessage({ action: 'segmentServerLookup', videoId });
+        } catch { response = null; }
+        if (generation !== this._rxLifecycleGeneration || this._videoKey() !== videoId) return;
+        if (response?.ok) {
+            this._serverRaw = this._cleanServerSegments(response.segments);
+            this._mergeServer();
+            this._setServerNote(this._serverRaw.length
+                ? rxT('sbServerFound', 'Segments from your server: {count}', { count: this._serverRaw.length })
+                : rxT('sbServerNone', 'Your server has no segments for this video'));
+        } else {
+            this._serverRaw = [];
+            this._serverSegments = [];
+            this._setServerNote(rxT('sbServerUnreachable', 'Could not reach your segment server'));
+        }
+        this._refreshPanel();
+        const v = qs('video');
+        if (v?.duration) this._renderMarkers(v.duration);
+    },
+
+    _sendOutcome(response) {
+        if (response?.ok) {
+            return rxT('sbSendOk', 'Sent to your server: {count}', { count: Number(response.accepted) || 0 });
+        }
+        switch (response?.reason) {
+            case 'duplicate': return rxT('sbSendDuplicate', 'Your server already has these segments');
+            case 'rejected': return rxT('sbSendRejected', 'Your server turned these segments down');
+            case 'rate-limited': return rxT('sbSendRateLimited', 'Your server asked to slow down. Try again in a minute');
+            case 'invalid': return rxT('sbSendInvalid', 'Your server says these segments are not valid');
+            case 'nothing-to-send': return rxT('sbSendNothing', 'Nothing here your server can take');
+            default: return rxT('sbSendFailed', 'Could not send segments to your server');
+        }
+    },
+
+    // Only ever on a click. Spoiler, loud-noise and flashing-lights segments
+    // have no stock-server category, so they stay on this device.
+    async _sendToServer() {
+        if (this._sendBusy || !this._canSend()) return;
+        const videoId = this._videoKey();
+        if (!videoId) return;
+        const shared = new Set(RXSettingsSchema.SEGMENT_SERVER_CATEGORIES);
+        const segments = this._segments
+            .filter((s) => shared.has(s.category || 'sponsor')
+                && Number.isFinite(s.start) && Number.isFinite(s.end)
+                && s.start >= 0 && s.end > s.start && s.end <= 604800)
+            .slice(0, 200)
+            .map((s) => ({ start: s.start, end: s.end, category: s.category || 'sponsor' }));
+        if (!segments.length) {
+            const text = this._sendOutcome({ ok: false, reason: 'nothing-to-send' });
+            this._setServerNote(text);
+            RxToast.show(text);
+            return;
+        }
+        const v = qs('video');
+        const duration = Number.isFinite(v?.duration) && v.duration > 0 ? Math.min(v.duration, 604800) : 0;
+        const generation = this._rxLifecycleGeneration;
+        const button = this._panel?.querySelector('.rx-sb-send');
+        this._sendBusy = true;
+        if (button) {
+            button.disabled = true;
+            button.textContent = rxT('sbSending', 'Sending…');
+        }
+        let response = null;
+        try {
+            response = await RXPlatform.sendMessage({ action: 'segmentServerSubmit', videoId, duration, segments });
+        } catch { response = null; }
+        if (generation !== this._rxLifecycleGeneration) return;
+        this._sendBusy = false;
+        if (button?.isConnected) {
+            button.disabled = false;
+            button.textContent = rxT('sbSendServer', 'Send to my server');
+        }
+        const text = this._sendOutcome(response);
+        this._setServerNote(text);
+        RxToast.show(text);
     },
 
     _fmt(t) {
@@ -17009,9 +17167,9 @@ const SponsorBlockRX = {
         this._markerEl?.remove();
         const wrap = document.createElement('div');
         wrap.className = 'rx-sb-markers';
-        for (const s of this._segments) {
+        for (const s of this._allSegments()) {
             const seg = document.createElement('div');
-            seg.className = 'rx-sb-segment category-' + (s.category || 'sponsor');
+            seg.className = 'rx-sb-segment category-' + (s.category || 'sponsor') + (s.server ? ' is-server' : '');
             seg.style.left = (s.start / duration * 100) + '%';
             seg.style.width = Math.max(0.3, (s.end - s.start) / duration * 100) + '%';
             seg.title = `${s.category}: ${this._fmt(s.start)} → ${this._fmt(s.end)}`;
@@ -17066,7 +17224,7 @@ const SponsorBlockRX = {
     // hold a currentTime write.
     _evaluateSkip(v) {
         const t = v.currentTime;
-        for (const s of this._segments) {
+        for (const s of this._allSegments()) {
             if (t >= s.start && t < s.end - 0.5) {
                 const key = this._segmentKey(s);
                 if (this._suppressed.has(key)) return;
@@ -17131,7 +17289,7 @@ const SponsorBlockRX = {
         this._refreshSaved();
         const list = this._panel.querySelector('.rx-sb-list');
         list.innerHTML = '';
-        if (!this._segments.length) {
+        if (!this._segments.length && !this._serverSegments.length) {
             list.innerHTML = '<div style="color:var(--rx-subtext0, #6c7086);font-size:11px;padding:4px;">No segments yet. Use Mark Start / Mark End.</div>';
             return;
         }
@@ -17163,6 +17321,23 @@ const SponsorBlockRX = {
             row.append(range, sel, del);
             list.appendChild(row);
         });
+        // Server segments are read-only here: they belong to the server, and
+        // a local copy is made by marking the segment yourself.
+        for (const s of this._serverSegments) {
+            const row = document.createElement('div');
+            row.className = 'rx-sb-item is-server';
+            const range = document.createElement('span');
+            range.style.flex = '1';
+            range.textContent = `${this._fmt(s.start)} → ${this._fmt(s.end)}`;
+            const category = document.createElement('span');
+            category.className = 'rx-sb-category';
+            category.textContent = s.category;
+            const tag = document.createElement('span');
+            tag.className = 'rx-sb-tag';
+            tag.textContent = rxT('sbServerTag', 'Server');
+            row.append(range, category, tag);
+            list.appendChild(row);
+        }
     },
 
     _renderPanel() {
@@ -17184,6 +17359,23 @@ const SponsorBlockRX = {
             <div class="rx-sb-list"></div>`;
         host.prepend(panel);
         this._panel = panel;
+        if (this._serverEnabled()) {
+            panel.querySelector('.rx-sb-title').textContent = rxT('sbTitleServer', 'SponsorBlock (local + your server)');
+            const status = document.createElement('div');
+            status.className = 'rx-sb-server-status';
+            status.setAttribute('role', 'status');
+            status.setAttribute('aria-live', 'polite');
+            status.textContent = this._serverNote;
+            panel.querySelector('.rx-sb-saved').before(status);
+            if (this._canSend()) {
+                const send = document.createElement('button');
+                send.type = 'button';
+                send.className = 'rx-sb-btn rx-sb-send';
+                send.textContent = rxT('sbSendServer', 'Send to my server');
+                send.addEventListener('click', () => { void this._sendToServer(); });
+                panel.querySelector('.rx-sb-actions').appendChild(send);
+            }
+        }
 
         let pending = null;
         panel.querySelector('.rx-sb-start').addEventListener('click', () => {
@@ -17238,6 +17430,7 @@ const SponsorBlockRX = {
         if (!Settings.get(this.id) || !Page.isWatch()) return;
         this._styleEl = injectStyle(this._css, 'rx-sponsorblock-css');
         this._loadSegments();
+        void this._lookupServer();
         waitForFeature(this, 'video', 12000).then(() => this._attachSkip()).catch(() => {});
         waitForFeature(this, '.media-description, .media-description-section', 12000).then(() => {
             setFeatureTimeout(this, () => this._renderPanel(), 800);
@@ -17265,6 +17458,11 @@ const SponsorBlockRX = {
         // fresh visit rather than inheriting what was already skipped.
         this._suppressed.clear();
         this._noticed.clear();
+        this._serverRaw = [];
+        this._serverSegments = [];
+        this._serverVideo = null;
+        this._serverNote = '';
+        this._sendBusy = false;
     }
 };
 
@@ -21973,6 +22171,9 @@ function rxBuildPrivacyReport() {
             ...(settings.discordWebhookUrl
                 ? [`${RXSettingsSchema.redactUrl(settings.discordWebhookUrl)} (User-configured Discord webhook; receives followed-channel name and URL when the notifier fires.)`]
                 : []),
+            ...((RXPlatform.capabilities.segmentServer && settings.segmentSkipMode === 'community' && settings.segmentServerUrl)
+                ? [`${RXSettingsSchema.redactUrl(settings.segmentServerUrl)} (User-run SponsorBlock-compatible segment server; asked about each watched video by a 4-character hash prefix, and sent segments only when you press Send to my server.)`]
+                : []),
         ],
         telemetry: 'none — no analytics, no remote logging, no usage beacons',
         localStorage: {
@@ -22001,6 +22202,9 @@ function rxBuildPrivacyReport() {
             settings.discordWebhookUrl
                 ? 'Channel notifier posts to a user-configured Discord webhook — followed-channel name and URL leave the browser when a watched channel goes live or uploads'
                 : 'No outbound notifier webhook is configured',
+            (RXPlatform.capabilities.segmentServer && settings.segmentSkipMode === 'community' && settings.segmentServerUrl)
+                ? 'SponsorBlock segments are shared with the segment server you entered and nowhere else. Lookups send a short hash prefix, never the Rumble video id; your segments go out only when you press Send to my server, and the submitter id is left out of ordinary exports'
+                : 'SponsorBlock segments stay on this device',
             (settings.encryptedGistSyncToken && settings.encryptedGistSyncId)
                 ? 'Encrypted Gist Sync is configured — payloads are AES-GCM-256 encrypted client-side (PBKDF2-SHA256, 200k iters); passphrase is never stored'
                 : 'Encrypted Gist Sync is not configured',

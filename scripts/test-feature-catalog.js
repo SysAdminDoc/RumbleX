@@ -165,6 +165,9 @@ const MODAL_EXCLUSIONS = {
     // The Live Stream API is read by the extension background with the
     // user's key; userscripts have no background to hold it.
     liveStreamApiMetrics: 'extension-only', liveStreamApiUrl: 'extension-only',
+    // The segment server is reached only through the extension background;
+    // both are free-text fields edited in the full options page.
+    segmentServerUrl: 'value-input', segmentSubmitterId: 'value-input',
 
     // Parked keys shipped ahead of their features; see Roadmap_Blocked.md.
     // These must not appear as live switches anywhere until implemented.

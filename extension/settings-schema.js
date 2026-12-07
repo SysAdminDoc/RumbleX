@@ -282,7 +282,16 @@
         perChannelVolumeMemory: false,
         autoplayBlockMode: 'relatedEndpointAndPlayer',
         clipExportFormat: 'mp4',
+        // 'localOnly' keeps SponsorBlock segments on this device. 'community'
+        // also looks segments up on, and sends them to, a SponsorBlock-
+        // compatible server the user runs. Nothing is requested until the
+        // address below is filled in; no address ships with RumbleX.
         segmentSkipMode: 'localOnly',
+        segmentServerUrl: '',
+        // The private userID the user's server keys submissions by. Made only
+        // when the user presses Generate (or types one), and treated as a
+        // credential: left out of ordinary exports.
+        segmentSubmitterId: '',
         // Per-category skip behavior: 'auto' | 'once' | 'notice'. Absent
         // categories fall back to auto-skip.
         sponsorCategoryBehavior: {},
@@ -424,6 +433,7 @@
         'encryptedGistSyncToken',
         'encryptedGistSyncId',
         'liveStreamApiUrl',
+        'segmentSubmitterId',
     ]);
     const SECRET_SETTING_KEY_SET = new Set(SECRET_SETTING_KEYS);
     const DIAGNOSTIC_SECRET_KEY_RE = /(?:authorization|cookie|credential|password|passphrase|secret|bearer|webhook|access[_-]?token|refresh[_-]?token|api[_-]?key|private[_-]?key|signature|signed[_-]?url|github[_-]?pat)/i;
@@ -477,6 +487,10 @@
         'spoiler', 'loudNoise', 'flashingLights',
     ]);
     const SPONSOR_BEHAVIORS = new Set(['auto', 'once', 'notice']);
+    // RumbleX categories a stock SponsorBlock server also knows. These are the
+    // only ones looked up on or sent to the user's segment server; the
+    // RumbleX-only categories above stay on this device.
+    const SEGMENT_SERVER_CATEGORIES = Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro']);
 
     function isPlainObject(value) {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -558,6 +572,37 @@
             if (!key || !/^[A-Za-z0-9_.~-]{8,300}$/.test(key)) return null;
             return `https://rumble.com${parsed.pathname}?key=${encodeURIComponent(key)}`;
         } catch { return null; }
+    }
+
+    // The address of a SponsorBlock-compatible server the user runs, reduced
+    // to scheme, host, port and an optional path prefix. Credentials, a query
+    // or a fragment make it invalid rather than being quietly dropped, so what
+    // is stored is exactly what gets contacted. SponsorBlock's own public
+    // servers (ajay.app, ajay.pw) are refused: derived Rumble keys must never
+    // be sent there, whatever a backup or a typo says.
+    function safeSegmentServerUrl(value) {
+        const text = safeString(value, 400);
+        if (!text) return null;
+        const trimmed = text.trim();
+        if (!trimmed || /[?#\s\\]/.test(trimmed)) return null;
+        try {
+            const parsed = new URL(trimmed);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+            if (parsed.username || parsed.password) return null;
+            const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+            if (!host) return null;
+            if (/(?:^|\.)ajay\.(?:app|pw)$/.test(host)) return null;
+            const path = parsed.pathname.replace(/\/+$/, '');
+            if (!/^(?:\/[A-Za-z0-9._~%-]+)*$/.test(path)) return null;
+            const out = parsed.origin + path;
+            return out.length <= 200 ? out : null;
+        } catch { return null; }
+    }
+
+    // A stock server wants a userID of at least 30 characters. Generated ids
+    // are 36 base64url characters; anything outside this shape is refused.
+    function safeSegmentSubmitterId(value) {
+        return typeof value === 'string' && /^[A-Za-z0-9_-]{30,64}$/.test(value) ? value : null;
     }
 
     function redactPathSegment(segment) {
@@ -707,6 +752,14 @@
             }
             if (key === 'liveStreamApiUrl') {
                 out[key] = safeLiveStreamApiUrl(value) || '';
+                continue;
+            }
+            if (key === 'segmentServerUrl') {
+                out[key] = safeSegmentServerUrl(value) || '';
+                continue;
+            }
+            if (key === 'segmentSubmitterId') {
+                out[key] = safeSegmentSubmitterId(value) || '';
                 continue;
             }
             if (key === 'autoplayQueue') {
@@ -861,7 +914,6 @@
 
         // Download and export preferences the download pipeline ignores.
         clipExportFormat: 'Clip export always writes MP4.',
-        segmentSkipMode: 'SponsorBlock segments are always local-only.',
         downloadQualityPreference: 'Downloader always offers every rendition.',
         downloadLiveStreams: 'Live-stream downloads are gated by page state, not this key.',
         downloadShorts: 'Shorts downloads are gated by page state, not this key.',
@@ -914,6 +966,9 @@
             safeRumbleUrl,
             safeWebhookUrl,
             safeLiveStreamApiUrl,
+            safeSegmentServerUrl,
+            safeSegmentSubmitterId,
+            SEGMENT_SERVER_CATEGORIES,
             SECRET_SETTING_KEYS,
             TRACKING_QUERY_KEYS,
             redactUrl,

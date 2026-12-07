@@ -3447,6 +3447,245 @@ async function rxPollLiveApi() {
     return rxLiveApiInFlight;
 }
 
+// SponsorBlock-compatible segment server. Only ever the address the user
+// typed in Options, only in 'community' mode, and only from here: the content
+// script never learns the address or the submitter id, and it cannot choose
+// where a request goes. A stock server sends `Access-Control-Allow-Origin: *`,
+// so no host permission is needed. Rumble ids never leave the browser: the
+// server sees an 11-character key derived from them, and lookups send only a
+// 4-hex-character prefix of that key's hash.
+const RX_SEGMENT_SERVER_TIMEOUT_MS = 6_000;
+const RX_SEGMENT_SERVER_MAX_BYTES = 256 * 1024;
+const RX_SEGMENT_SERVER_MAX_SEGMENTS = 200;
+const RX_SEGMENT_SERVER_MAX_SECONDS = 604_800;
+const RX_SEGMENT_SERVER_CACHE_MS = 5 * 60 * 1000;
+const RX_SEGMENT_SERVER_CACHE_MAX = 200;
+const RX_SEGMENT_SERVER_VIDEO_ID = /^v[a-z0-9]{1,40}$/;
+const RX_SEGMENT_SERVER_FETCH = Object.freeze({
+    credentials: 'omit',
+    referrerPolicy: 'no-referrer',
+    redirect: 'error',
+    cache: 'no-store',
+});
+const RX_SEGMENT_SERVER_SUBMIT_REASONS = Object.freeze({
+    400: 'invalid',
+    403: 'rejected',
+    409: 'duplicate',
+    429: 'rate-limited',
+});
+const rxSegmentServerCache = new Map();
+const rxSegmentServerInFlight = new Map();
+
+async function rxSegmentServerDigest(text) {
+    return new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(text)));
+}
+
+// key = base64url(SHA-256("rumble:" + id)), first 11 characters, matching the
+// length of a YouTube id so a stock server's videoID rules accept it.
+async function rxSegmentServerKey(videoId) {
+    let binary = '';
+    for (const byte of await rxSegmentServerDigest(`rumble:${videoId}`)) binary += String.fromCharCode(byte);
+    return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '').slice(0, 11);
+}
+
+async function rxSegmentServerPrefix(key) {
+    const bytes = await rxSegmentServerDigest(key);
+    return Array.from(bytes.slice(0, 2), (byte) => byte.toString(16).padStart(2, '0')).join('');
+}
+
+async function rxSegmentServerDiscard(response) {
+    try { await response.body?.cancel(); } catch {}
+}
+
+// Reads at most maxBytes of the body; returns null (and stops reading) past
+// that, so a misbehaving server cannot make the worker buffer a huge reply.
+async function rxSegmentServerReadText(response, maxBytes) {
+    const declared = Number(response.headers.get('content-length'));
+    if (Number.isFinite(declared) && declared > maxBytes) {
+        await rxSegmentServerDiscard(response);
+        return null;
+    }
+    if (!response.body) return '';
+    const reader = response.body.getReader();
+    const chunks = [];
+    let total = 0;
+    for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        total += value.byteLength;
+        if (total > maxBytes) {
+            try { await reader.cancel(); } catch {}
+            return null;
+        }
+        chunks.push(value);
+    }
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+        merged.set(chunk, offset);
+        offset += chunk.byteLength;
+    }
+    return new TextDecoder().decode(merged);
+}
+
+async function rxSegmentServerConfig({ needSubmitter = false } = {}) {
+    const settings = await rxGetSettings();
+    if (settings.segmentSkipMode !== 'community') return { error: 'disabled' };
+    const base = RumbleXSettingsSchema.safeSegmentServerUrl(settings.segmentServerUrl);
+    if (!base) return { error: 'not-configured' };
+    const userID = RumbleXSettingsSchema.safeSegmentSubmitterId(settings.segmentSubmitterId);
+    if (needSubmitter && !userID) return { error: 'no-submitter' };
+    return { base, userID };
+}
+
+function rxSegmentServerSeconds(value) {
+    return Math.round(value * 1000) / 1000;
+}
+
+function rxSanitizeServerSegments(payload, key) {
+    if (!Array.isArray(payload)) return null;
+    const entry = payload.find((item) => item && typeof item === 'object' && item.videoID === key);
+    if (!entry) return [];
+    if (!Array.isArray(entry.segments)) return null;
+    const categories = new Set(RumbleXSettingsSchema.SEGMENT_SERVER_CATEGORIES);
+    const out = [];
+    for (const item of entry.segments) {
+        if (out.length >= RX_SEGMENT_SERVER_MAX_SEGMENTS) break;
+        if (!item || typeof item !== 'object' || !Array.isArray(item.segment) || item.segment.length !== 2) continue;
+        const [start, end] = item.segment;
+        if (typeof start !== 'number' || typeof end !== 'number') continue;
+        if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+        if (start < 0 || end <= start || end > RX_SEGMENT_SERVER_MAX_SECONDS) continue;
+        if (typeof item.category !== 'string' || !categories.has(item.category)) continue;
+        if (item.actionType !== undefined && item.actionType !== 'skip') continue;
+        if (typeof item.UUID !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(item.UUID)) continue;
+        out.push({
+            start: rxSegmentServerSeconds(start),
+            end: rxSegmentServerSeconds(end),
+            category: item.category,
+            uuid: item.UUID,
+        });
+    }
+    return out;
+}
+
+function rxSegmentServerRemember(cacheKey, result) {
+    const now = Date.now();
+    for (const [entryKey, entry] of rxSegmentServerCache) {
+        if (now - entry.at >= RX_SEGMENT_SERVER_CACHE_MS) rxSegmentServerCache.delete(entryKey);
+    }
+    rxSegmentServerCache.delete(cacheKey);
+    rxSegmentServerCache.set(cacheKey, { at: now, result });
+    while (rxSegmentServerCache.size > RX_SEGMENT_SERVER_CACHE_MAX) {
+        rxSegmentServerCache.delete(rxSegmentServerCache.keys().next().value);
+    }
+}
+
+async function rxSegmentServerLookup(videoId) {
+    if (!RX_SEGMENT_SERVER_VIDEO_ID.test(videoId)) return { ok: false, reason: 'invalid-video' };
+    const config = await rxSegmentServerConfig();
+    if (config.error) return { ok: false, reason: config.error };
+    const key = await rxSegmentServerKey(videoId);
+    const cacheKey = `${config.base}|${key}`;
+    const cached = rxSegmentServerCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < RX_SEGMENT_SERVER_CACHE_MS) {
+        return { ...cached.result, segments: cached.result.segments.slice(), cached: true };
+    }
+    if (rxSegmentServerInFlight.has(cacheKey)) return rxSegmentServerInFlight.get(cacheKey);
+    const task = (async () => {
+        try {
+            const prefix = await rxSegmentServerPrefix(key);
+            const query = `categories=${encodeURIComponent(JSON.stringify(RumbleXSettingsSchema.SEGMENT_SERVER_CATEGORIES))}`
+                + `&actionTypes=${encodeURIComponent(JSON.stringify(['skip']))}`;
+            const response = await fetch(`${config.base}/api/skipSegments/${prefix}?${query}`, {
+                method: 'GET',
+                ...RX_SEGMENT_SERVER_FETCH,
+                signal: AbortSignal.timeout(RX_SEGMENT_SERVER_TIMEOUT_MS),
+            });
+            let result;
+            if (response.status === 404) {
+                await rxSegmentServerDiscard(response);
+                result = { ok: true, segments: [] };
+            } else if (!response.ok) {
+                await rxSegmentServerDiscard(response);
+                return { ok: false, reason: 'http', status: response.status };
+            } else {
+                const text = await rxSegmentServerReadText(response, RX_SEGMENT_SERVER_MAX_BYTES);
+                if (text === null) return { ok: false, reason: 'too-large' };
+                let parsed;
+                try { parsed = JSON.parse(text); } catch { return { ok: false, reason: 'invalid-response' }; }
+                const segments = rxSanitizeServerSegments(parsed, key);
+                if (!segments) return { ok: false, reason: 'invalid-response' };
+                result = { ok: true, segments };
+            }
+            rxSegmentServerRemember(cacheKey, result);
+            return { ...result, segments: result.segments.slice() };
+        } catch (error) {
+            return { ok: false, reason: error?.name === 'TimeoutError' ? 'timeout' : 'network' };
+        } finally {
+            rxSegmentServerInFlight.delete(cacheKey);
+        }
+    })();
+    rxSegmentServerInFlight.set(cacheKey, task);
+    return task;
+}
+
+async function rxSegmentServerSubmit(videoId, duration, segments) {
+    if (!RX_SEGMENT_SERVER_VIDEO_ID.test(videoId)) return { ok: false, reason: 'invalid-video' };
+    const config = await rxSegmentServerConfig({ needSubmitter: true });
+    if (config.error) return { ok: false, reason: config.error };
+    const categories = new Set(RumbleXSettingsSchema.SEGMENT_SERVER_CATEGORIES);
+    const outgoing = (Array.isArray(segments) ? segments : [])
+        .filter((segment) => categories.has(segment?.category))
+        .slice(0, RX_SEGMENT_SERVER_MAX_SEGMENTS)
+        .map((segment) => ({
+            segment: [rxSegmentServerSeconds(segment.start), rxSegmentServerSeconds(segment.end)],
+            category: segment.category,
+            actionType: 'skip',
+            description: '',
+        }));
+    if (!outgoing.length) return { ok: false, reason: 'nothing-to-send' };
+    const key = await rxSegmentServerKey(videoId);
+    const videoDuration = Number.isFinite(duration) && duration > 0
+        ? rxSegmentServerSeconds(Math.min(duration, RX_SEGMENT_SERVER_MAX_SECONDS))
+        : 0;
+    try {
+        const response = await fetch(`${config.base}/api/skipSegments`, {
+            method: 'POST',
+            ...RX_SEGMENT_SERVER_FETCH,
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                videoID: key,
+                userID: config.userID,
+                userAgent: `RumbleX/${chrome.runtime.getManifest().version}`,
+                videoDuration,
+                segments: outgoing,
+            }),
+            signal: AbortSignal.timeout(RX_SEGMENT_SERVER_TIMEOUT_MS),
+        });
+        if (!response.ok) {
+            await rxSegmentServerDiscard(response);
+            return {
+                ok: false,
+                reason: RX_SEGMENT_SERVER_SUBMIT_REASONS[response.status] || 'http',
+                status: response.status,
+            };
+        }
+        // A stock server answers with one entry per stored segment. Fall back
+        // to the count sent when the body is missing or not that shape.
+        let accepted = outgoing.length;
+        const text = await rxSegmentServerReadText(response, RX_SEGMENT_SERVER_MAX_BYTES);
+        try {
+            const parsed = text ? JSON.parse(text) : null;
+            if (Array.isArray(parsed)) accepted = Math.min(parsed.length, outgoing.length);
+        } catch {}
+        rxSegmentServerCache.delete(`${config.base}|${key}`);
+        return { ok: true, accepted };
+    } catch (error) {
+        return { ok: false, reason: error?.name === 'TimeoutError' ? 'timeout' : 'network' };
+    }
+}
+
 async function rxStartManagedDownload(options, metadata = {}, expectedGeneration = null) {
     const downloadId = await rxDownloadsApi.download(options);
     try {
@@ -4314,6 +4553,16 @@ const RX_MESSAGE_ACTIONS = Object.freeze({
         id: rxMessageField('id', { required: true }),
     }),
     pollLiveStreamApi: rxMessageRule(RX_CONTENT_ONLY),
+    // The worker reads the server address, mode and submitter id from stored
+    // settings; callers only name the video and, for a submit, the segments.
+    segmentServerLookup: rxMessageRule(RX_EXTENSION_OR_CONTENT, {
+        videoId: rxMessageField('id', { required: true }),
+    }),
+    segmentServerSubmit: rxMessageRule(RX_CONTENT_ONLY, {
+        videoId: rxMessageField('id', { required: true }),
+        duration: rxMessageField('number', { min: 0, max: 604_800 }),
+        segments: rxMessageField('segment-list', { required: true, maxItems: 200 }),
+    }),
     completePendingLocalDataOperation: rxMessageRule(RX_CONTENT_ONLY, {
         id: rxMessageField('id', { required: true }),
         cleared: rxMessageField('integer', { min: 0, max: 1_000_000 }),
@@ -4455,6 +4704,22 @@ function rxValidateArchiveImportPayload(value) {
     return rxMessageJsonWithin(value, 5 * 1024 * 1024);
 }
 
+function rxValidateSegmentListPayload(value, field) {
+    if (!Array.isArray(value) || value.length === 0 || value.length > (field.maxItems || 200)) return false;
+    const keys = new Set(['start', 'end', 'category']);
+    const categories = new Set(RumbleXSettingsSchema.SEGMENT_SERVER_CATEGORIES);
+    return value.every((item) => rxMessageHasOnlyKeys(item, keys)
+        && typeof item.start === 'number'
+        && typeof item.end === 'number'
+        && Number.isFinite(item.start)
+        && Number.isFinite(item.end)
+        && item.start >= 0
+        && item.end > item.start
+        && item.end <= RX_SEGMENT_SERVER_MAX_SECONDS
+        && typeof item.category === 'string'
+        && categories.has(item.category));
+}
+
 function rxValidateMessageField(value, field) {
     if (value === undefined) return field.required !== true;
     switch (field.type) {
@@ -4472,6 +4737,13 @@ function rxValidateMessageField(value, field) {
             return Number.isInteger(value)
                 && value >= (field.min ?? Number.MIN_SAFE_INTEGER)
                 && value <= (field.max ?? Number.MAX_SAFE_INTEGER);
+        case 'number':
+            return typeof value === 'number'
+                && Number.isFinite(value)
+                && value >= (field.min ?? -Number.MAX_VALUE)
+                && value <= (field.max ?? Number.MAX_VALUE);
+        case 'segment-list':
+            return rxValidateSegmentListPayload(value, field);
         case 'string-array':
             return Array.isArray(value)
                 && value.length <= (field.maxItems || 10_000)
@@ -4853,6 +5125,20 @@ function rxHandleAuthorizedRuntimeMessage(message, sender, sendResponse, authori
         rxPollLiveApi()
             .then(sendResponse)
             .catch((error) => sendResponse({ ok: false, reason: String(error?.message || error) }));
+        return true;
+    }
+
+    if (message.action === 'segmentServerLookup') {
+        rxSegmentServerLookup(message.videoId)
+            .then(sendResponse)
+            .catch(() => sendResponse({ ok: false, reason: 'network' }));
+        return true;
+    }
+
+    if (message.action === 'segmentServerSubmit') {
+        rxSegmentServerSubmit(message.videoId, message.duration, message.segments)
+            .then(sendResponse)
+            .catch(() => sendResponse({ ok: false, reason: 'network' }));
         return true;
     }
 

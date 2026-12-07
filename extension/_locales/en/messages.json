@@ -2606,5 +2606,113 @@
   "toastChannelBlocked": {
     "message": "Blocked {channel}",
     "description": "In-page UI string (shared core)."
+  },
+  "sbTitleServer": {
+    "message": "SponsorBlock (local + your server)",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbServerTag": {
+    "message": "Server",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbServerChecking": {
+    "message": "Checking your segment server…",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbServerFound": {
+    "message": "Segments from your server: {count}",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbServerNone": {
+    "message": "Your server has no segments for this video",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbServerUnreachable": {
+    "message": "Could not reach your segment server",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendServer": {
+    "message": "Send to my server",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSending": {
+    "message": "Sending…",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendOk": {
+    "message": "Sent to your server: {count}",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendDuplicate": {
+    "message": "Your server already has these segments",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendRejected": {
+    "message": "Your server turned these segments down",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendRateLimited": {
+    "message": "Your server asked to slow down. Try again in a minute",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendInvalid": {
+    "message": "Your server says these segments are not valid",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendNothing": {
+    "message": "Nothing here your server can take",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendFailed": {
+    "message": "Could not send segments to your server",
+    "description": "In-page UI string (shared core)."
+  },
+  "segmentServerGenerate": {
+    "message": "Generate",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerGenerated": {
+    "message": "New submitter ID made. Save to keep it.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTest": {
+    "message": "Test connection",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTesting": {
+    "message": "Testing…",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestOk": {
+    "message": "Connected. Your server answered.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestDisabled": {
+    "message": "Set Segment Server Sharing to \"Share with my own server\" and save first.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestNoAddress": {
+    "message": "Enter your server address and save first.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestTimeout": {
+    "message": "Your server did not answer within 6 seconds.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestHttp": {
+    "message": "Your server answered with an error (HTTP {status}).",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestInvalid": {
+    "message": "Something answered, but it does not look like a SponsorBlock server.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestFailed": {
+    "message": "Could not reach your server. Check the address and that the server is running.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestSaveFirst": {
+    "message": "Save your changes first. The test uses the saved address.",
+    "description": "Options page: segment server field helper."
   }
 }

@@ -322,7 +322,9 @@ return response;
         sponsorSkipUndo: { group: 'integrations', label: 'Segment Skip Undo', desc: 'Show an Undo button on the skip notice.' },
         sponsorTrimDownloads: { group: 'integrations', label: 'Trim Marked Segments From Downloads', desc: 'Drop whole stream segments that fall inside a marked range. Partly covered segments are kept.' },
         sponsorTimeSaved: { group: 'integrations', label: 'Time Saved (seconds)', desc: 'Cumulative seconds skipped. Local counter; reset by editing to 0.' },
-        segmentSkipMode: { group: 'ad-blocking', label: 'Segment Skip Mode', desc: 'localOnly | community (community DB later).' },
+        segmentSkipMode: { group: 'integrations', label: 'Segment Server Sharing', desc: 'Keep SponsorBlock segments on this device, or also share them with a SponsorBlock-compatible server you run yourself. Sharing needs the address below and does nothing until you fill it in.' },
+        segmentServerUrl: { group: 'integrations', label: 'Segment Server Address', desc: 'Your own server, for example http://192.168.1.50:8080. RumbleX talks to this address and no other. The server only sees a short code made from each video, never the Rumble link. SponsorBlock\'s public servers are not accepted.' },
+        segmentSubmitterId: { group: 'integrations', label: 'Segment Server Submitter ID', desc: 'A private ID your server files your segments under. Press Generate to make one, or paste the one you already use (30 to 64 letters, digits, hyphens or underscores). Needed only for sending segments. Left out of ordinary exports.' },
         // Downloads & archives
         downloadManagerEnabled: { group: 'downloads', label: 'Download Manager', desc: 'Track RumbleX-owned browser downloads, pause them when the device goes offline, and resume recoverable transfers when connectivity returns.' },
         downloadQualityPreference: { group: 'downloads', label: 'Default Quality', desc: 'best | 1080p | 720p | 480p | lowest | askInline.' },
@@ -1353,6 +1355,17 @@ return response;
             { value: 'mediabunnyWebCodecs', label: 'Mediabunny + WebCodecs (default)' },
             { value: 'muxjs', label: 'mux.js (legacy fallback)' },
         ],
+        segmentSkipMode: [
+            { value: 'localOnly', label: 'Only on this device' },
+            { value: 'community', label: 'Share with my own server' },
+        ],
+    };
+
+    // Free-text keys the schema would quietly blank on save. Flagging them
+    // here turns a typo into "Needs Fix" instead of a value that vanishes.
+    const TEXT_VALIDATORS = {
+        segmentServerUrl: (text) => !text.trim() || !!RXSettingsSchema.safeSegmentServerUrl(text),
+        segmentSubmitterId: (text) => !text || !!RXSettingsSchema.safeSegmentSubmitterId(text),
     };
 
     function inferControlKind(value, defaultValue, key) {
@@ -1399,7 +1412,8 @@ return response;
         input.value = value == null ? '' : String(value);
         input.addEventListener('input', () => {
             state.draftSettings[key] = input.value;
-            state.invalidKeys.delete(key);
+            if (TEXT_VALIDATORS[key] && !TEXT_VALIDATORS[key](input.value)) state.invalidKeys.add(key);
+            else state.invalidKeys.delete(key);
             updateDirtyStateForKey(key);
             updateCardState(card, key);
             updateModalHeaderState();
@@ -1479,6 +1493,95 @@ return response;
             updateModalHeaderState();
         });
         return ta;
+    }
+
+    // 27 random bytes are exactly 36 base64url characters, inside the 30 to
+    // 64 a stock SponsorBlock server and the schema accept. Only ever made on
+    // a click, never on install or on save.
+    function generateSegmentSubmitterId() {
+        const bytes = new Uint8Array(27);
+        crypto.getRandomValues(bytes);
+        let binary = '';
+        for (const byte of bytes) binary += String.fromCharCode(byte);
+        return btoa(binary).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    }
+
+    function describeSegmentServerTest(response) {
+        if (response?.ok) return { ok: true, text: i18n('segmentServerTestOk', 'Connected. Your server answered.') };
+        switch (response?.reason) {
+            case 'disabled':
+                return { ok: false, text: i18n('segmentServerTestDisabled', 'Set Segment Server Sharing to "Share with my own server" and save first.') };
+            case 'not-configured':
+                return { ok: false, text: i18n('segmentServerTestNoAddress', 'Enter your server address and save first.') };
+            case 'timeout':
+                return { ok: false, text: i18n('segmentServerTestTimeout', 'Your server did not answer within 6 seconds.') };
+            case 'http':
+                return {
+                    ok: false,
+                    text: i18n('segmentServerTestHttp', 'Your server answered with an error (HTTP {status}).')
+                        .split('{status}').join(String(response.status || '?')),
+                };
+            case 'invalid-response':
+            case 'too-large':
+                return { ok: false, text: i18n('segmentServerTestInvalid', 'Something answered, but it does not look like a SponsorBlock server.') };
+            default:
+                return { ok: false, text: i18n('segmentServerTestFailed', 'Could not reach your server. Check the address and that the server is running.') };
+        }
+    }
+
+    // The worker only ever uses the saved address, so a test of an unsaved
+    // draft would test the wrong server. Say so instead of guessing.
+    async function testSegmentServer(button, result) {
+        const report = (text, ok) => {
+            result.textContent = text;
+            result.classList.toggle('is-ok', ok);
+            result.classList.toggle('is-error', !ok);
+            showModalStatus(text, ok ? 'success' : 'error');
+        };
+        if (['segmentSkipMode', 'segmentServerUrl'].some((k) => state.dirtyKeys.has(k) || state.invalidKeys.has(k))) {
+            report(i18n('segmentServerTestSaveFirst', 'Save your changes first. The test uses the saved address.'), false);
+            return;
+        }
+        await runWithBusyButton(button, i18n('segmentServerTesting', 'Testing…'), async () => {
+            let response = null;
+            try {
+                response = await chrome.runtime.sendMessage({ action: 'segmentServerLookup', videoId: 'vrumblextest' });
+            } catch { response = null; }
+            const outcome = describeSegmentServerTest(response);
+            report(outcome.text, outcome.ok);
+        });
+    }
+
+    function renderCardActions(card, key) {
+        if (key !== 'segmentServerUrl' && key !== 'segmentSubmitterId') return null;
+        const row = document.createElement('div');
+        row.className = 'settings-item-actions';
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'settings-item-action';
+        const result = document.createElement('span');
+        result.className = 'settings-item-action-result';
+        result.setAttribute('role', 'status');
+        result.setAttribute('aria-live', 'polite');
+        if (key === 'segmentSubmitterId') {
+            button.textContent = i18n('segmentServerGenerate', 'Generate');
+            button.addEventListener('click', () => {
+                const id = generateSegmentSubmitterId();
+                state.draftSettings[key] = id;
+                const input = card.querySelector('input');
+                if (input) input.value = id;
+                state.invalidKeys.delete(key);
+                updateDirtyStateForKey(key);
+                updateCardState(card, key);
+                updateModalHeaderState();
+                showModalStatus(i18n('segmentServerGenerated', 'New submitter ID made. Save to keep it.'), 'info');
+            });
+        } else {
+            button.textContent = i18n('segmentServerTest', 'Test connection');
+            button.addEventListener('click', () => { void testSegmentServer(button, result); });
+        }
+        row.append(button, result);
+        return row;
     }
 
     function renderSettingsGroups() {
@@ -1600,6 +1703,8 @@ return response;
             else if (controlKind === 'enum') wrap.appendChild(renderEnumControl(card, key, currentValue, controlMeta));
             else wrap.appendChild(renderTextControl(card, key, currentValue, controlKind === 'textarea', controlMeta));
             card.appendChild(wrap);
+            const actions = renderCardActions(card, key);
+            if (actions) card.appendChild(actions);
         }
 
         const footer = document.createElement('div');

@@ -73,6 +73,7 @@ const context = vm.createContext({
             'encryptedGistSyncToken',
             'encryptedGistSyncId',
             'liveStreamApiUrl',
+            'segmentSubmitterId',
         ]),
     },
     chrome: {

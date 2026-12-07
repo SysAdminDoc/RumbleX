@@ -2604,5 +2604,113 @@
   "toastChannelBlocked": {
     "message": "{channel} bloquée",
     "description": "In-page UI string (shared core)."
+  },
+  "sbTitleServer": {
+    "message": "SponsorBlock (local + votre serveur)",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbServerTag": {
+    "message": "Serveur",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbServerChecking": {
+    "message": "Interrogation de votre serveur de segments…",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbServerFound": {
+    "message": "Segments de votre serveur : {count}",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbServerNone": {
+    "message": "Votre serveur n’a aucun segment pour cette vidéo",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbServerUnreachable": {
+    "message": "Impossible de joindre votre serveur de segments",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendServer": {
+    "message": "Envoyer à mon serveur",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSending": {
+    "message": "Envoi…",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendOk": {
+    "message": "Envoyés à votre serveur : {count}",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendDuplicate": {
+    "message": "Votre serveur a déjà ces segments",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendRejected": {
+    "message": "Votre serveur a refusé ces segments",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendRateLimited": {
+    "message": "Votre serveur demande de ralentir. Réessayez dans une minute",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendInvalid": {
+    "message": "Votre serveur indique que ces segments ne sont pas valides",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendNothing": {
+    "message": "Rien ici que votre serveur puisse accepter",
+    "description": "In-page UI string (shared core)."
+  },
+  "sbSendFailed": {
+    "message": "Impossible d’envoyer les segments à votre serveur",
+    "description": "In-page UI string (shared core)."
+  },
+  "segmentServerGenerate": {
+    "message": "Générer",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerGenerated": {
+    "message": "Nouvel identifiant d’envoi créé. Enregistrez pour le conserver.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTest": {
+    "message": "Tester la connexion",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTesting": {
+    "message": "Test en cours…",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestOk": {
+    "message": "Connecté. Votre serveur a répondu.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestDisabled": {
+    "message": "Réglez d’abord Segment Server Sharing sur \"Share with my own server\" et enregistrez.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestNoAddress": {
+    "message": "Saisissez d’abord l’adresse de votre serveur et enregistrez.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestTimeout": {
+    "message": "Votre serveur n’a pas répondu en 6 secondes.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestHttp": {
+    "message": "Votre serveur a répondu par une erreur (HTTP {status}).",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestInvalid": {
+    "message": "Quelque chose a répondu, mais ça ne ressemble pas à un serveur SponsorBlock.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestFailed": {
+    "message": "Impossible de joindre votre serveur. Vérifiez l’adresse et que le serveur tourne.",
+    "description": "Options page: segment server field helper."
+  },
+  "segmentServerTestSaveFirst": {
+    "message": "Enregistrez d’abord vos modifications. Le test utilise l’adresse enregistrée.",
+    "description": "Options page: segment server field helper."
   }
 }

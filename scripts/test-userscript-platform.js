@@ -92,6 +92,8 @@ async function main() {
     // the shield to the user. It read 6 while the block declared 7.
     assert.equal(platform.capabilities.requestBlockingRules, 7);
     assert.equal(platform.capabilities.streamingFileSave, true);
+    // Segment-server sharing needs the extension's background worker.
+    assert.equal(platform.capabilities.segmentServer, false);
     assert.equal(platform.t('hello'), 'Hello');
 
     await platform.storage.set({ alpha: 1, beta: { ok: true } });

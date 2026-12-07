@@ -173,11 +173,61 @@ const validWebhook = plain(evaluate(`RumbleXSettingsSchema.normalizeStored(JSON.
 }))}))`));
 assert.equal(validWebhook.discordWebhookUrl, 'https://discord.com/api/webhooks/123/tok');
 
+// Segment server: the user's own SponsorBlock-compatible server only. The
+// public SponsorBlock hosts are refused however they are spelled, and
+// anything that would change where a request lands is invalid, not trimmed.
+assert.equal(schema.safeSegmentServerUrl('http://192.168.1.50:8080'), 'http://192.168.1.50:8080');
+assert.equal(schema.safeSegmentServerUrl('  http://192.168.1.50:8080/  '), 'http://192.168.1.50:8080');
+assert.equal(schema.safeSegmentServerUrl('https://sb.example.net/sponsor/'), 'https://sb.example.net/sponsor');
+assert.equal(schema.safeSegmentServerUrl('HTTPS://SB.Example.NET'), 'https://sb.example.net');
+for (const refused of [
+    'https://sponsor.ajay.app',
+    'https://ajay.app',
+    'https://AJAY.APP/',
+    'https://sponsor.ajay.app.',
+    'https://sponsor.ajay.pw',
+    'http://ajay.pw:80/api',
+    'ftp://192.168.1.50',
+    'javascript:alert(1)',
+    'http://user:pass@192.168.1.50:8080',
+    'http://192.168.1.50:8080/?x=1',
+    'http://192.168.1.50:8080/#frag',
+    'http://192.168.1.50:8080/a b',
+    'http://192.168.1.50\\@sponsor.ajay.app',
+    'not a url',
+    '',
+    `https://sb.example.net/${'a'.repeat(200)}`,
+    42,
+]) {
+    assert.equal(schema.safeSegmentServerUrl(refused), null, `segment server URL accepted: ${String(refused).slice(0, 60)}`);
+}
+assert.ok(schema.safeSegmentServerUrl('https://notajay.app'), 'a host that merely ends in the letters ajay.app is not SponsorBlock');
+assert.equal(schema.safeSegmentSubmitterId('a'.repeat(30)), 'a'.repeat(30));
+assert.equal(schema.safeSegmentSubmitterId('A1_-'.repeat(16)), 'A1_-'.repeat(16));
+for (const refused of ['a'.repeat(29), 'a'.repeat(65), `${'a'.repeat(30)} `, `${'a'.repeat(30)}/`, `${'a'.repeat(30)}=`, null, 123]) {
+    assert.equal(schema.safeSegmentSubmitterId(refused), null, `submitter id accepted: ${String(refused)}`);
+}
+assert.deepEqual([...schema.SEGMENT_SERVER_CATEGORIES], ['sponsor', 'selfpromo', 'interaction', 'intro', 'outro']);
+const hostileSegmentServer = plain(evaluate(`RumbleXSettingsSchema.normalizeStored(JSON.parse(${JSON.stringify(JSON.stringify({
+    schemaVersion: 2,
+    segmentSkipMode: 'community',
+    segmentServerUrl: 'https://sponsor.ajay.app',
+    segmentSubmitterId: 'short',
+}))}))`));
+assert.equal(hostileSegmentServer.segmentServerUrl, '', 'a restore must not point segment sharing at a public SponsorBlock host');
+assert.equal(hostileSegmentServer.segmentSubmitterId, '', 'a malformed submitter id must not be stored');
+assert.equal(hostileSegmentServer.segmentSkipMode, 'community');
+assert.equal(schema.DEFAULTS.segmentSkipMode, 'localOnly', 'segment sharing must be off by default');
+assert.equal(schema.DEFAULTS.segmentServerUrl, '', 'no segment server address may ship');
+assert.equal(schema.DEFAULTS.segmentSubmitterId, '', 'no submitter id may exist before the user makes one');
+assert.ok(schema.SECRET_SETTING_KEYS.includes('segmentSubmitterId'));
+
 const transportSecrets = Object.freeze({
     discordWebhookUrl: 'https://discord.com/api/webhooks/123456789/discord-secret-token',
     encryptedGistSyncToken: 'github_pat_gist-secret-token-value',
     encryptedGistSyncId: 'gist-secret-id-value',
     liveStreamApiUrl: 'https://rumble.com/-livestream-api/get-data?key=live-secret-key-value',
+    segmentSubmitterId: 'segment-submitter-secret-0123456789AB',
 });
 const ordinaryTransport = plain(evaluate(`RumbleXSettingsSchema.sanitizeSettingsForTransport(JSON.parse(${JSON.stringify(JSON.stringify({
     schemaVersion: 4,
