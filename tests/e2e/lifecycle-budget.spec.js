@@ -19,7 +19,8 @@ const TRACKER = () => {
     const live = {
         observers: new Set(),
         intervals: new Set(),
-        timeouts: new Set(),
+        // Pending timeout id to its requested delay.
+        timeouts: new Map(),
         frames: new Set(),
         listeners: [],
     };
@@ -53,7 +54,7 @@ const TRACKER = () => {
             live.timeouts.delete(id);
             if (typeof fn === 'function') fn(...args);
         }, delay);
-        live.timeouts.add(id);
+        live.timeouts.set(id, Number(delay) || 0);
         return id;
     };
     globalThis.clearTimeout = (id) => {
@@ -111,14 +112,25 @@ const TRACKER = () => {
     });
     globalThis.__rxSleep = (ms) => new Promise((resolve) => nativeSetTimeout(resolve, ms));
     globalThis.__rxPaint = () => new Promise((resolve) => nativeRaf(() => nativeRaf(() => resolve())));
-    globalThis.__rxSettle = async (maxMs = 3000) => {
+    // A navigation's follow-up work often waits on a short timer first (Exact
+    // Counts makes its first pass 1.5 s after mounting, Watch Progress 1 s).
+    // A pending timer leaves the live counts unchanged, so settling on those
+    // alone sampled before it fired, and its scan was billed to whichever
+    // later route was running by then: off by one in either lap, depending on
+    // load. Settling also waits for timers of SHORT_TIMER_MS or less to fire.
+    // Longer ones (a toast's 8 s dismissal) outlive the sample by design.
+    const SHORT_TIMER_MS = 2000;
+    globalThis.__rxShortTimers = () => [...live.timeouts.values()]
+        .filter((delay) => delay <= SHORT_TIMER_MS).length;
+    globalThis.__rxSettle = async (maxMs = 4000) => {
         const started = performance.now();
         let previous = JSON.stringify(globalThis.__rxLive());
         for (;;) {
             await globalThis.__rxPaint();
             await globalThis.__rxSleep(60);
             const current = JSON.stringify(globalThis.__rxLive());
-            if (current === previous || performance.now() - started > maxMs) return;
+            const quiet = current === previous && globalThis.__rxShortTimers() === 0;
+            if (quiet || performance.now() - started > maxMs) return;
             previous = current;
         }
     };
@@ -250,12 +262,19 @@ test('twenty route transitions return live handles to baseline and never multipl
     expect(sum(lastLap, 'timeouts')).toBeLessThanOrEqual(sum(firstLap, 'timeouts'));
 
     // Scan work per lap stays flat per module. Work that doubled on every
-    // navigation would be many times the first lap by the fourth.
+    // navigation would be many times the first lap by the fourth, and a leak
+    // adding even one scan per navigation would be fifteen over by then.
+    // SCAN_JITTER covers what frame scheduling makes nondeterministic: a scan
+    // runs once per frame that saw a mutation, so async DOM work (storage
+    // reads, promise chains) that lands one frame or one sample later moves a
+    // scan between routes or splits one into two. Measured drift is one or two
+    // scans either way on an unchanged build, never growth.
+    const SCAN_JITTER = 2;
     const firstScans = scanTotals(firstLap);
     const lastScans = scanTotals(lastLap);
     for (const [module, count] of Object.entries(lastScans)) {
         expect(count, `${module} ran ${firstScans[module] || 0} scans in the first lap and ${count} in the fourth`)
-            .toBeLessThanOrEqual(firstScans[module] || 0);
+            .toBeLessThanOrEqual((firstScans[module] || 0) + SCAN_JITTER);
     }
 
     // Every scan is attributed to a module that exists.

@@ -19,6 +19,7 @@ All notable changes to RumbleX will be documented in this file.
 - Right-clicking somewhere that has no channel now says what to click instead of doing nothing.
 - Changing a setting on a Rumble page no longer shows "Settings changed elsewhere. Reload to apply" in that same tab.
 - Saved rants now keep their message. The archive read the wrong part of the row, so the text came out blank and a second rant from the same person at the same price was dropped.
+- The lifecycle check in the test suite no longer fails at random on a busy machine. It took each sample before a page's delayed first pass had run, so that scan got counted against a later page. It now waits for those passes and allows a drift of two scans per module, which frame timing causes on an unchanged build. A leak that grows with each navigation still fails it.
 
 ## [3.61.0] - 2026-09-25
 
