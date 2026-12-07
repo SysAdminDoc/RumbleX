@@ -35,6 +35,15 @@ const Selectors = {
         'chat.composer':      { stable: 'form.chat-message-form textarea', fallback: '.chat--input textarea, .chat--input' },
         'rant.item':          { stable: '.chat-history--rant[data-level]', fallback: '.chat-history--rant' },
         'rant.price':         { stable: '.chat-history--rant-price', fallback: '[class*="rant-price"]' },
+        // Gifted-sub and incoming-raid chat rows. Rumble builds both from
+        // templates every live page ships (js-template-gift-message,
+        // js-template-incoming-raid-message); these are those templates' hooks.
+        'gift.author':        { stable: '.js-chat-gift__author-name', fallback: '[class*="chat-gift__author-name"]' },
+        'gift.count':         { stable: '.js-chat-gift__gift-count', fallback: '[class*="chat-gift__gift-count"]' },
+        'gift.description':   { stable: '.js-chat-gift__gift-description', fallback: '[class*="chat-gift__gift-description"]' },
+        'raid.item':          { stable: 'li.chat-history__incoming-raid-container', fallback: '[class*="incoming-raid-container"]' },
+        'raid.owner':         { stable: '[data-js="raid_owner_name"]', fallback: '[class*="incoming-raid-content-message"] strong' },
+        'raid.ownerLink':     { stable: '[data-js="raid_owner_url"]', fallback: '[class*="incoming-raid-content-message"] a[href]' },
         'modal.portal':       { stable: '#portal[data-js="portal"]', fallback: '#portal' },
         'modal.overlay':      { stable: '[data-js="modal__overlay"]', fallback: '[hx-ext="modal"]' },
         'theme.group':        { stable: '.theme-option-group', fallback: '[class*="theme-option"]' },
@@ -145,6 +154,22 @@ const Selectors = {
             }
         } catch {}
         return [];
+    },
+    // Whether `el` itself is the surface, for callers that start from a node
+    // and need to know what kind of row it is.
+    matches(key, el) {
+        const entry = this._map[key];
+        if (!entry || !(el instanceof Element)) return false;
+        try {
+            if (el.matches(entry.stable)) return true;
+        } catch {}
+        try {
+            if (el.matches(entry.fallback)) {
+                this._note(key, 'fallback');
+                return true;
+            }
+        } catch {}
+        return false;
     },
     findVisible(key, root) {
         const entry = this._map[key];

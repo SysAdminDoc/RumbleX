@@ -2936,19 +2936,55 @@ return response;
         });
     }
 
+    // Gifted subs and incoming raids ride in the same per-video list as rants,
+    // marked by kind. They have no price, so they are counted beside the
+    // rants and never as one.
+    function _rantKind(r) {
+        return r && (r.kind === 'gift' || r.kind === 'raid') ? r.kind : 'rant';
+    }
+
+    function _countRantEntries(list) {
+        const counts = { rants: 0, usd: 0, gifts: 0, raids: 0 };
+        for (const r of (Array.isArray(list) ? list : [])) {
+            const kind = _rantKind(r);
+            if (kind === 'gift') counts.gifts += Math.max(1, Number(r.gifts) || 1);
+            else if (kind === 'raid') counts.raids += 1;
+            else {
+                counts.rants += 1;
+                counts.usd += _parseRantPrice(r.price);
+            }
+        }
+        return counts;
+    }
+
+    function _plural(count, word) {
+        return `${count} ${word}${count === 1 ? '' : 's'}`;
+    }
+
+    function _rantExtrasLabel(counts) {
+        const parts = [];
+        if (counts.gifts) parts.push(_plural(counts.gifts, 'gifted sub'));
+        if (counts.raids) parts.push(_plural(counts.raids, 'raid'));
+        return parts.length ? ' · ' + parts.join(' · ') : '';
+    }
+
     function _flattenRants(root) {
         const flat = [];
         for (const [videoId, v] of Object.entries(root.videos || {})) {
             for (const r of (v.rants || [])) {
+                const kind = _rantKind(r);
+                const rant = kind === 'rant';
                 flat.push({
                     videoId,
                     videoTitle: v.title || videoId,
                     videoUrl: v.url || '',
-                    price: r.price || '',
-                    priceNumeric: _parseRantPrice(r.price),
+                    kind,
+                    gifts: kind === 'gift' ? Math.max(1, Number(r.gifts) || 1) : '',
+                    price: rant ? (r.price || '') : '',
+                    priceNumeric: rant ? _parseRantPrice(r.price) : 0,
                     user: r.user || '',
                     text: r.text || '',
-                    level: r.level || '',
+                    level: rant ? (r.level || '') : '',
                     ts: r.ts || 0,
                 });
             }
@@ -2966,22 +3002,24 @@ return response;
         const root = await _loadRantMirror();
         const videos = _videosSorted(root);
         const flat = _flattenRants(root);
-        const totalRants = flat.length;
-        const totalDollars = flat.reduce((sum, r) => sum + (r.priceNumeric || 0), 0);
-        const uniqueChatters = new Set(flat.map((r) => r.user).filter(Boolean)).size;
+        const rants = flat.filter((r) => r.kind === 'rant');
+        const totalRants = rants.length;
+        const totalDollars = rants.reduce((sum, r) => sum + (r.priceNumeric || 0), 0);
+        const uniqueChatters = new Set(rants.map((r) => r.user).filter(Boolean)).size;
         const unreadVideos = videos.filter((v) => !v.read).length;
+        const extras = _rantExtrasLabel(_countRantEntries(videos.flatMap((v) => v.rants || [])));
 
         if (elements.rantStatsSummary) {
             elements.rantStatsSummary.textContent = videos.length === 0
                 ? 'No cached rants yet — visit a watch page with Rant Persist enabled.'
-                : `${videos.length} video${videos.length === 1 ? '' : 's'} · ${totalRants} rant${totalRants === 1 ? '' : 's'} · ${unreadVideos} unread`;
+                : `${_plural(videos.length, 'video')} · ${_plural(totalRants, 'rant')} · ${unreadVideos} unread`;
         }
         if (elements.rantStatsTotals) {
             if (videos.length === 0) {
                 elements.rantStatsTotals.textContent = '';
             } else {
                 elements.rantStatsTotals.textContent =
-                    `Totals: ${totalRants} rants · ~$${totalDollars.toFixed(2)} aggregate · ${uniqueChatters} unique chatters`;
+                    `Totals: ${_plural(totalRants, 'rant')} · ~$${totalDollars.toFixed(2)} aggregate · ${_plural(uniqueChatters, 'unique chatter')}${extras}`;
             }
         }
         if (elements.rantStatsList) {
@@ -2997,9 +3035,9 @@ return response;
                 title.textContent = v.title || v.id;
                 const sub = document.createElement('div');
                 sub.className = 'snapshot-time';
-                const videoTotal = (v.rants || []).reduce((s, r) => s + _parseRantPrice(r.price), 0);
+                const counts = _countRantEntries(v.rants);
                 const lastTsLabel = v.lastTs ? new Date(v.lastTs).toLocaleString() : '—';
-                sub.textContent = `${(v.rants || []).length} rant${(v.rants || []).length === 1 ? '' : 's'} · ~$${videoTotal.toFixed(2)} · last ${lastTsLabel}${v.read ? ' · read' : ''}`;
+                sub.textContent = `${_plural(counts.rants, 'rant')} · ~$${counts.usd.toFixed(2)}${_rantExtrasLabel(counts)} · last ${lastTsLabel}${v.read ? ' · read' : ''}`;
                 meta.append(title, sub);
                 const row = document.createElement('div');
                 row.className = 'snapshot-actions';
@@ -3050,12 +3088,14 @@ return response;
         const root = await _loadRantMirror();
         const videos = _videosSorted(root);
         if (videos.length === 0) { showStatus('No cached rants to export.', 'info'); return; }
-        const flat = _flattenRants(root);
+        const counts = _countRantEntries(videos.flatMap((v) => v.rants || []));
         const payload = {
             exportedAt: new Date().toISOString(),
             videoCount: videos.length,
-            rantCount: flat.length,
-            aggregateUsd: flat.reduce((s, r) => s + (r.priceNumeric || 0), 0),
+            rantCount: counts.rants,
+            aggregateUsd: counts.usd,
+            giftedSubs: counts.gifts,
+            raidCount: counts.raids,
             videos: videos.map((v) => ({
                 videoId: v.id,
                 title: v.title,
@@ -3067,7 +3107,7 @@ return response;
         };
         const ts = new Date().toISOString().slice(0, 10);
         downloadJsonBlob('rumblex-rant-stats-' + ts + '.json', payload);
-        showStatus('Exported ' + flat.length + ' rant' + (flat.length === 1 ? '' : 's') + ' across ' + videos.length + ' video' + (videos.length === 1 ? '' : 's') + '.', 'success');
+        showStatus('Exported ' + _plural(counts.rants, 'rant') + _rantExtrasLabel(counts) + ' across ' + _plural(videos.length, 'video') + '.', 'success');
     }
 
     function _csvField(s) {
@@ -3080,7 +3120,9 @@ return response;
         const root = await _loadRantMirror();
         const flat = _flattenRants(root);
         if (flat.length === 0) { showStatus('No cached rants to export.', 'info'); return; }
-        const header = ['videoId', 'videoTitle', 'videoUrl', 'ts', 'tier', 'price', 'priceUsd', 'user', 'text'];
+        // kind and gifts are appended, so anything that reads the older
+        // columns by position keeps working.
+        const header = ['videoId', 'videoTitle', 'videoUrl', 'ts', 'tier', 'price', 'priceUsd', 'user', 'text', 'kind', 'gifts'];
         const lines = [header.join(',')];
         for (const r of flat) {
             lines.push([
@@ -3093,6 +3135,8 @@ return response;
                 r.priceNumeric.toFixed(2),
                 r.user,
                 r.text,
+                r.kind,
+                r.gifts,
             ].map(_csvField).join(','));
         }
         const blob = new Blob([lines.join('\n')], { type: 'text/csv' });
@@ -3104,7 +3148,8 @@ return response;
         a.click();
         a.remove();
         setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-        showStatus('Exported ' + flat.length + ' rant' + (flat.length === 1 ? '' : 's') + ' to CSV.', 'success');
+        const counts = _countRantEntries(Object.values(root.videos || {}).flatMap((v) => v.rants || []));
+        showStatus('Exported ' + _plural(counts.rants, 'rant') + _rantExtrasLabel(counts) + ' to CSV.', 'success');
     }
 
     async function clearRantStats() {

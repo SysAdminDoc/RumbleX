@@ -15460,14 +15460,15 @@ const RantArchive = {
         return Number.isFinite(value) && value > 0 ? value : 0;
     },
 
-    // Gifted subs from Rumble's Live Stream API sit in the same per-video list
-    // as rants, marked kind: 'gift'. They carry no price, so they are counted
+    // Gifted subs and incoming raids sit in the same per-video list as rants,
+    // marked kind: 'gift' or 'raid'. They carry no price, so they are counted
     // on their own and never pad the rant count or the total.
     totals(entries) {
         const all = Array.isArray(entries) ? entries : [];
-        const list = all.filter((entry) => entry?.kind !== 'gift');
+        const list = all.filter((entry) => entry?.kind !== 'gift' && entry?.kind !== 'raid');
         const gifts = all.filter((entry) => entry?.kind === 'gift')
             .reduce((sum, entry) => sum + (Number(entry.gifts) || 1), 0);
+        const raids = all.filter((entry) => entry?.kind === 'raid').length;
         let amount = 0;
         const byUser = new Map();
         for (const entry of list) {
@@ -15480,7 +15481,7 @@ const RantArchive = {
             .sort((a, b) => b[1] - a[1])
             .slice(0, 5)
             .map(([user, total]) => ({ user, total }));
-        return { count: list.length, amount: Math.round(amount * 100) / 100, supporters: byUser.size, top, gifts };
+        return { count: list.length, amount: Math.round(amount * 100) / 100, supporters: byUser.size, top, gifts, raids };
     },
 
     toCsv(entries) {
@@ -15492,11 +15493,12 @@ const RantArchive = {
         // reads the older columns by position keeps working.
         const lines = ['user,price,amount,level,text,timestamp,kind,gifts'];
         for (const entry of (Array.isArray(entries) ? entries : [])) {
-            const gift = entry?.kind === 'gift';
+            const kind = entry?.kind === 'gift' || entry?.kind === 'raid' ? entry.kind : 'rant';
+            const rant = kind === 'rant';
             lines.push([
-                entry?.user, gift ? '' : entry?.price, gift ? 0 : this.parseAmount(entry?.price), gift ? '' : entry?.level, entry?.text,
+                entry?.user, rant ? entry?.price : '', rant ? this.parseAmount(entry?.price) : 0, rant ? entry?.level : '', entry?.text,
                 entry?.ts ? new Date(entry.ts).toISOString() : '',
-                gift ? 'gift' : 'rant', gift ? (Number(entry.gifts) || 1) : '',
+                kind, kind === 'gift' ? (Number(entry.gifts) || 1) : '',
             ].map(esc).join(','));
         }
         return lines.join('\n');
@@ -15761,7 +15763,8 @@ const RantPersist = {
         const videoId = this._videoIdRaw();
         if (!videoId) return;
         try {
-            const slice = (this._cached || []).filter((entry) => entry?.kind !== 'gift').slice(-this._MIRROR_MAX_PER_VIDEO);
+            // Gifts and raids go along, marked by kind, so Options can count them.
+            const slice = (this._cached || []).slice(-this._MIRROR_MAX_PER_VIDEO);
             const lastTs = slice.length ? slice[slice.length - 1].ts || Date.now() : Date.now();
             const entry = {
                 title: this._videoTitle() || videoId,
@@ -15834,12 +15837,7 @@ const RantPersist = {
         const level = rantEl.getAttribute('data-level') || '1';
         // Strip RX-injected children when reading the username so the cache
         // stores the real chatter name (consistent with rxReadUsername).
-        let user = '';
-        if (userEl) {
-            const clone = userEl.cloneNode(true);
-            clone.querySelectorAll('.rx-chat-block-btn, .rx-rant-persist-badge').forEach((n) => n.remove());
-            user = (clone.textContent || '').trim();
-        }
+        const user = this._readName(userEl);
         const price = (priceEl?.textContent || '').trim();
         if (!user || !price) return false;
         const entry = {
@@ -15850,6 +15848,23 @@ const RantPersist = {
         };
         if (this._cached.some((c) => c.user === entry.user && c.text === entry.text && c.price === entry.price)) return true;
         this._cached.push(entry);
+        this._commit();
+        return true;
+    },
+
+    _readName(el) {
+        if (!el) return '';
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('.rx-chat-block-btn, .rx-rant-persist-badge').forEach((n) => n.remove());
+        return (clone.textContent || '').trim().slice(0, 200);
+    },
+
+    _sameName(a, b) {
+        return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+    },
+
+    // Save the open video's list and queue the Options copy.
+    _commit() {
         // Cap per-video so one stream can't hog localStorage on its own.
         if (this._cached.length > this._MAX_PER_VIDEO) {
             this._cached.splice(0, this._cached.length - this._MAX_PER_VIDEO);
@@ -15865,7 +15880,84 @@ const RantPersist = {
         }
         // Debounced mirror to chrome.storage.local for the options-page RantStats panel.
         this._scheduleMirrorWrite();
+    },
+
+    // Gifted-sub and raid rows are plain <li> items Rumble clones from its own
+    // templates, with nothing on the <li> to tell them apart, so they are
+    // found by the hooks inside. A mutation root can be the row, hold it, or
+    // sit inside it when Rumble fills the row after adding it.
+    _eventRows(root, key) {
+        const rows = new Set();
+        const scopes = [root];
+        if (root instanceof Element) {
+            const own = root.closest('li');
+            if (own && own !== root) scopes.push(own);
+        }
+        for (const scope of scopes) {
+            for (const hook of Selectors.findAll(key, scope)) {
+                const row = hook.closest('li');
+                if (row && !row.dataset.rxEventCached && row.closest('#chat-history-list, .chat-history')) rows.add(row);
+            }
+        }
+        return rows;
+    },
+
+    // Rumble replays recent chat when it reconnects, and the rows carry no id,
+    // so the same giver with the same count is taken as the same gift.
+    _cacheGift(row) {
+        const user = this._readName(Selectors.find('gift.author', row));
+        const gifts = Number((Selectors.find('gift.count', row)?.textContent || '').replace(/\D/g, ''));
+        // Wait for a later mutation while the row is still being filled in.
+        if (!user || !(gifts > 0)) return false;
+        const count = Math.min(100_000, gifts);
+        if (this._cached.some((c) => c?.kind === 'gift' && this._sameName(c.user, user) && Number(c.gifts) === count)) return true;
+        this._cached.push({
+            kind: 'gift',
+            source: 'chat',
+            user,
+            gifts: count,
+            giftType: (Selectors.find('gift.description', row)?.textContent || '').trim().slice(0, 40),
+            text: '',
+            ts: Date.now(),
+        });
+        this._commit();
         return true;
+    },
+
+    _cacheRaid(row) {
+        if (!Selectors.matches('raid.item', row)) return false;
+        const user = this._readName(Selectors.find('raid.owner', row));
+        // The template ships with a stand-in name until Rumble fills it.
+        if (!user || user === 'creator_name_here') return false;
+        if (this._cached.some((c) => c?.kind === 'raid' && this._sameName(c.user, user))) return true;
+        this._cached.push({
+            kind: 'raid',
+            user,
+            url: this._rumbleUrl(Selectors.find('raid.ownerLink', row)?.getAttribute('href')),
+            text: '',
+            ts: Date.now(),
+        });
+        this._commit();
+        return true;
+    },
+
+    // A raider's channel link is kept only when it points at rumble.com.
+    _rumbleUrl(href) {
+        if (!href) return '';
+        try {
+            const url = new URL(href, location.origin);
+            if (url.protocol !== 'https:' || !/(?:^|\.)rumble\.com$/.test(url.hostname)) return '';
+            return (url.origin + url.pathname).slice(0, 300);
+        } catch { return ''; }
+    },
+
+    _persistEvents(root) {
+        for (const row of this._eventRows(root, 'gift.author')) {
+            if (this._cacheGift(row)) row.dataset.rxEventCached = '1';
+        }
+        for (const row of this._eventRows(root, 'raid.owner')) {
+            if (this._cacheRaid(row)) row.dataset.rxEventCached = '1';
+        }
     },
 
     _persist(root = document) {
@@ -15892,6 +15984,7 @@ const RantPersist = {
             }
             if (!r.dataset.rxRantCached && this._cache(r)) r.dataset.rxRantCached = '1';
         }
+        this._persistEvents(root);
     },
 
     // The watch page names its video by the numeric id Rumble's Live Stream
@@ -15903,7 +15996,8 @@ const RantPersist = {
     },
 
     // Gifted subs the Live Stream API reported for this video join its
-    // archive as kind: 'gift', once each.
+    // archive as kind: 'gift', once each. A gift chat already saved is the
+    // same gift, so it is not filed a second time.
     _mergeObservedGifts() {
         const numeric = this._numericVideoId();
         const key = this._videoKey();
@@ -15912,21 +16006,21 @@ const RantPersist = {
         for (const gift of Object.values(RxLiveObserved.load().gifts)) {
             if (String(gift?.videoId) !== numeric) continue;
             const giftKey = `gift|${gift.purchasedBy}|${gift.totalGifts}|${gift.giftType}`;
-            if (this._cached.some((entry) => entry?.kind === 'gift' && entry.key === giftKey)) continue;
+            const count = Number(gift.totalGifts) || 1;
+            if (this._cached.some((entry) => entry?.kind === 'gift' && (entry.key === giftKey
+                || (entry.source === 'chat' && this._sameName(entry.user, gift.purchasedBy) && Number(entry.gifts) === count)))) continue;
             this._cached.push({
                 kind: 'gift',
                 key: giftKey,
                 user: gift.purchasedBy,
-                gifts: Number(gift.totalGifts) || 1,
+                gifts: count,
                 giftType: gift.giftType || '',
                 text: '',
                 ts: Number(gift.seenAt) || Date.now(),
             });
             added += 1;
         }
-        if (added) {
-            try { RxActivity.setItem(key, JSON.stringify(this._cached)); } catch {}
-        }
+        if (added) this._commit();
         return added;
     },
 
@@ -15978,6 +16072,7 @@ const RantPersist = {
             rant.removeAttribute('data-rx-persisted');
             rant.removeAttribute('data-rx-rant-cached');
         }
+        for (const row of qsa('[data-rx-event-cached]')) row.removeAttribute('data-rx-event-cached');
         for (const badge of qsa('.rx-rant-persist-badge, .rx-rant-export-btn')) badge.remove();
     }
 };

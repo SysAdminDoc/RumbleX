@@ -320,7 +320,7 @@ Live chat got the things every other chat platform already has, and rants became
 - **Comment Nav**. Navigate, expand/collapse, OP-only filter
 - **Comment Sort**. Reorder comments: Top / New / Oldest / Controversial
 - **Rant Highlight**. Glow rants by tier without a running-total bar
-- **Rant Persist**. Keep rants visible past their expiry + per-video cache + JSON export
+- **Rant Persist**. Keep rants visible past their expiry + per-video archive (gifted subs and raids too) + JSON export
 
 ### Feed Controls
 - **Channel Blocker**. Block/hide channels from all feeds

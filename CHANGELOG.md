@@ -9,6 +9,7 @@ All notable changes to RumbleX will be documented in this file.
 - SponsorBlock can share segments with a SponsorBlock-compatible server you run yourself, in the browser extension. Choose "Share with my own server" under Segment Server Sharing in Options and enter the server's address. Each watch page then asks that server about the video using a short hash instead of the Rumble link, and adds what it finds to your own segments. Server segments are tagged in the panel and follow the same per-category skip and undo settings as your own.
 - The SponsorBlock panel has a Send to my server button that sends your sponsor, self-promo, interaction, intro and outro segments to that server. It shows up once you have a submitter ID, and nothing is ever sent without a click. Spoiler, loud-noise and flashing-lights segments stay on your device.
 - Options can generate a submitter ID and test the connection to your server. The ID is left out of ordinary exports like your other credentials, and SponsorBlock's public servers aren't accepted as an address.
+- Rant Persist now saves gifted subs and incoming raids from live chat alongside each video's rants. Rant stats in Options shows them next to the rant totals without adding them to the rant count or the dollar figure, and the CSV export gets kind and gifts columns at the end. A gift that also comes through the Live Stream API is counted once.
 
 ### Fixed
 

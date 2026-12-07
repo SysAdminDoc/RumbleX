@@ -2390,8 +2390,8 @@ test('RantArchive totals rant amounts, ranks supporters, and escapes CSV safely'
     // A missing username is bucketed rather than dropped.
     expect(result.totals.top[2]).toEqual({ user: 'unknown', total: 0 });
 
-    // Gifted subs from the Live Stream API are counted on their own.
-    expect(result.emptyTotals).toEqual({ count: 0, amount: 0, supporters: 0, top: [], gifts: 0 });
+    // Gifted subs and raids are counted on their own.
+    expect(result.emptyTotals).toEqual({ count: 0, amount: 0, supporters: 0, top: [], gifts: 0, raids: 0 });
     expect(result.junkTotals.count).toBe(0);
 
     // kind and gifts are appended, so the older columns keep their positions.

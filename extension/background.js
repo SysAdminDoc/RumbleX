@@ -1586,6 +1586,16 @@ function rxQueueRantMirrorUpdate(videoId, entry, maxVideos, expectedGeneration =
     return rxSettingsWriteChain;
 }
 
+// A restored raid keeps its channel link only when it points at rumble.com.
+function rxRaidChannelUrl(value) {
+    if (typeof value !== 'string' || !value || value.length > 300) return '';
+    try {
+        const url = new URL(value);
+        if (url.protocol !== 'https:' || !/(?:^|\.)rumble\.com$/.test(url.hostname)) return '';
+        return url.origin + url.pathname;
+    } catch { return ''; }
+}
+
 function rxNormalizeRantMirror(value) {
     const source = value?.videos && typeof value.videos === 'object' && !Array.isArray(value.videos)
         ? value.videos
@@ -1613,6 +1623,10 @@ function rxNormalizeRantMirror(value) {
                     ...(rant.kind === 'gift' ? {
                         kind: 'gift',
                         gifts: Math.max(1, Math.min(100_000, Number(rant.gifts) || 1)),
+                    } : {}),
+                    ...(rant.kind === 'raid' ? {
+                        kind: 'raid',
+                        url: rxRaidChannelUrl(rant.url),
                     } : {}),
                     }));
             }
