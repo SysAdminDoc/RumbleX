@@ -17,6 +17,7 @@ All notable changes to RumbleX will be documented in this file.
 - Channel Blocker now filters search results, browse pages, reposts on other channels' pages and the related videos beside a player. A blocked channel's own page still shows its videos.
 - Right-clicking somewhere that has no channel now says what to click instead of doing nothing.
 - Changing a setting on a Rumble page no longer shows "Settings changed elsewhere. Reload to apply" in that same tab.
+- Saved rants now keep their message. The archive was reading the wrong part of the row, so the text came out blank and a second rant from the same person at the same price was dropped.
 
 ## [3.61.0] - 2026-09-25
 

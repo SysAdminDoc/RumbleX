@@ -15827,7 +15827,8 @@ const RantPersist = {
     _cache(rantEl) {
         const priceEl = rantEl.querySelector('.chat-history--rant-price');
         const userEl = rantEl.querySelector('.chat-history--username, .chat-history--rant-username');
-        const textEl = rantEl.querySelector('.chat--message, .chat-history--message');
+        // Rumble's rant template holds the message in .chat-history--rant-text.
+        const textEl = rantEl.querySelector('.chat-history--rant-text, .chat-history--message, .chat--message');
         // Rumble stages row children across several mutations. Wait for the
         // identifying fields instead of permanently caching a half-built row.
         const level = rantEl.getAttribute('data-level') || '1';
