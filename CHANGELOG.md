@@ -4,6 +4,14 @@ All notable changes to RumbleX will be documented in this file.
 
 ## Unreleased
 
+### Fixed
+
+- "Block this channel from feeds" in the right-click menu now blocks the channel of the video you right-clicked. It used to do nothing unless the click landed on a channel link, and most video cards don't have one.
+- Blocked channels disappear right away in every open Rumble tab, with no reload. Cards are matched by the creator name they show, so a block made on one listing holds on the others. Lists saved by earlier versions keep working.
+- Channel Blocker now filters search results, browse pages, reposts on other channels' pages and the related videos beside a player. A blocked channel's own page still shows its videos.
+- Right-clicking somewhere that has no channel now says what to click instead of doing nothing.
+- Changing a setting on a Rumble page no longer shows "Settings changed elsewhere. Reload to apply" in that same tab.
+
 ## [3.61.0] - 2026-09-25
 
 ### Changed

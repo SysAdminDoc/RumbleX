@@ -311,8 +311,15 @@ const Settings = {
         this.set(key, v);
         return v;
     },
+    // Handlers get (isReset, changedKeys). changedKeys is the list of settings
+    // another tab or surface changed; it is undefined where the whole object
+    // was replaced. Returns a function that removes the handler.
     onExternalChange(fn) {
         this._externalHandlers.push(fn);
+        return () => {
+            const index = this._externalHandlers.indexOf(fn);
+            if (index >= 0) this._externalHandlers.splice(index, 1);
+        };
     },
     _applyReplacement(newValue, generation) {
         const isReset = newValue === undefined;
@@ -355,6 +362,8 @@ const Settings = {
         const incoming = isReset ? '__reset__' : JSON.stringify(newValue);
         if (incoming === this._lastWritten) return; // our own write, ignore
 
+        const before = this._cache || {};
+        let changedKeys;
         if (isReset) {
             // Reset is explicit user intent: wipe pending too so we don't
             // resurrect discarded values on the next flush.
@@ -376,12 +385,18 @@ const Settings = {
                     if (k in this._cache) merged[k] = this._cache[k];
                 }
             }
+            changedKeys = Object.keys(merged)
+                .filter((key) => JSON.stringify(merged[key]) !== JSON.stringify(before[key]));
             this._cache = merged;
         }
         this._cacheEpoch += 1;
         this._lastWritten = incoming;
-        for (const fn of this._externalHandlers) {
-            try { fn(isReset); } catch (e) { console.warn('[RumbleX] external-change handler failed:', e); }
+        // The storage event for this tab's own write can arrive before the
+        // write's reply does. Nothing differs from what the tab already
+        // holds, so there is nothing to tell anyone about.
+        if (!isReset && changedKeys.length === 0) return;
+        for (const fn of this._externalHandlers.slice()) {
+            try { fn(isReset, changedKeys); } catch (e) { console.warn('[RumbleX] external-change handler failed:', e); }
         }
     },
 };
@@ -7755,12 +7770,33 @@ const WatchProgress = {
 // ═══════════════════════════════════════════
 //  FEATURE: Channel Blocker
 // ═══════════════════════════════════════════
+// Settings a module re-reads the moment another tab, the options page or the
+// service worker changes them, so no reload is needed to see the result.
+const RX_LIVE_APPLIED_SETTINGS = new Set(['blockedChannels']);
+
+// What the last right-click landed on. The browser tells the service worker's
+// menu handler a link URL at most, and most cards carry no channel link, so
+// the page has to remember which card the menu was opened over.
+const RxContextTarget = {
+    _node: null,
+    _bound: false,
+    init() {
+        if (this._bound) return;
+        this._bound = true;
+        document.addEventListener('contextmenu', (event) => {
+            this._node = event.target instanceof Element ? event.target : null;
+        }, { capture: true, passive: true });
+    },
+    get() { return this._node?.isConnected ? this._node : null; },
+};
+
 const ChannelBlocker = {
     id: 'channelBlocker',
     name: 'Channel Blocker',
     _styleEl: null,
     _obs: null,
     _timer: null,
+    _unsubscribe: null,
 
     _css: `
         .rx-block-btn {
@@ -7819,42 +7855,79 @@ const ChannelBlocker = {
         return Settings.get('blockedChannels') || [];
     },
 
+    // One spelling for a channel wherever it comes from: a card attribute,
+    // link text broken across lines, or a list typed into the options page.
+    _norm(value) {
+        return String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    },
+
+    // Returns true when the channel was added, false when it was already there.
     _blockChannel(name) {
+        const normalized = this._norm(name);
+        if (!normalized) return false;
         const blocked = this._getBlocked();
-        const normalized = name.trim().toLowerCase();
-        if (blocked.includes(normalized)) return;
-        blocked.push(normalized);
-        Settings.set('blockedChannels', blocked);
-        this._filterFeed();
+        if (blocked.some((entry) => this._norm(entry) === normalized)) return false;
+        Settings.set('blockedChannels', [...blocked, normalized]);
+        this._refilter();
+        return true;
     },
 
     _unblockChannel(name) {
-        let blocked = this._getBlocked();
-        blocked = blocked.filter(c => c !== name.trim().toLowerCase());
-        Settings.set('blockedChannels', blocked);
-        this._filterFeed();
+        const normalized = this._norm(name);
+        Settings.set('blockedChannels', this._getBlocked().filter((entry) => this._norm(entry) !== normalized));
+        this._refilter();
+    },
+
+    // The list can change while the feature is off or not mounted on this
+    // route (the menu and the settings chips work everywhere). Cards are only
+    // touched where the feature is running.
+    _refilter() {
+        if (this._obs) this._filterFeed();
+    },
+
+    // Everything a blocked entry can match a card on. Every card shows the
+    // display name; only some link to the channel, and the slug in that link
+    // is rarely the name (Killstream lives at /c/KillstreamLive). A list may
+    // hold either: the card button and the menu store the name, releases up
+    // to 3.61.0 stored the slug of a right-clicked link.
+    _cardKeys(entry) {
+        return { name: this._norm(VideoCards.channel(entry)), slug: VideoCards.channelSlug(entry) };
+    },
+
+    // The channel whose page this is, or ''. Its own videos stay listed there:
+    // someone who opens a blocked channel's page went there on purpose.
+    _pageSlug() {
+        return Page.isChannel() ? VideoCards.slugFromHref(location.pathname) : '';
+    },
+
+    _isOwnPageCard(keys, pageSlug) {
+        return !!pageSlug && (!keys.slug || keys.slug === pageSlug);
     },
 
     _filterFeed() {
-        const blocked = this._getBlocked();
+        const blocked = new Set(this._getBlocked().map((entry) => this._norm(entry)));
+        const pageSlug = this._pageSlug();
 
         for (const entry of VideoCards.all()) {
-            const name = VideoCards.channel(entry).toLowerCase();
-            if (!name) continue;
-            if (blocked.includes(name)) {
-                entry.classList.add('rx-blocked-channel');
-            } else {
-                entry.classList.remove('rx-blocked-channel');
-            }
+            const keys = this._cardKeys(entry);
+            const hide = blocked.size > 0
+                && !this._isOwnPageCard(keys, pageSlug)
+                && ((!!keys.name && blocked.has(keys.name)) || (!!keys.slug && blocked.has(keys.slug)));
+            entry.classList.toggle('rx-blocked-channel', hide);
         }
     },
 
     _addBlockButtons() {
+        // The related list beside a video is one link per card with no room
+        // for a control; the right-click entry covers it.
+        if (Page.isWatch()) return;
+        const pageSlug = this._pageSlug();
         for (const entry of VideoCards.all()) {
             if (entry.querySelector('.rx-block-btn')) continue;
             const channelName = VideoCards.channel(entry);
             const channelEl = VideoCards.channelAnchor(entry);
             if (!channelName) continue;
+            if (this._isOwnPageCard(this._cardKeys(entry), pageSlug)) continue;
 
             const btn = document.createElement('button');
             btn.className = 'rx-block-btn';
@@ -7870,9 +7943,73 @@ const ChannelBlocker = {
         }
     },
 
+    // The channel a menu click means, most specific first: the card under the
+    // pointer, then a right-clicked channel link, then the page's own channel.
+    _menuTarget(linkUrl) {
+        const node = RxContextTarget.get();
+        const linkSlug = VideoCards.slugFromHref(linkUrl);
+        const card = node?.closest(VideoCards.selector) || null;
+        if (card) {
+            const label = VideoCards.channel(card).replace(/\s+/g, ' ').trim();
+            const slug = VideoCards.channelSlug(card);
+            // A channel link inside a card names that card's channel. If it
+            // names another one (a repost credit), the link wins below.
+            if (label && (!linkSlug || !slug || slug === linkSlug)) return { label, slug: slug || linkSlug };
+        }
+        if (linkSlug) {
+            const anchor = node?.closest('a[href]');
+            const named = anchor && VideoCards.slugFromHref(anchor.getAttribute('href')) === linkSlug
+                ? (anchor.querySelector('.media-heading-name') || anchor).textContent.replace(/\s+/g, ' ').trim()
+                : '';
+            // Link text is only a name when it is short; a link wrapping a
+            // whole card or an avatar is not.
+            return { label: named && named.length <= 80 ? named : '', slug: linkSlug };
+        }
+        if (Page.isChannel()) {
+            const slug = this._pageSlug();
+            const label = (qs('.channel-header--title')?.textContent || '').replace(/\s+/g, ' ').trim();
+            return slug || label ? { label, slug } : null;
+        }
+        if (Page.isWatch()) {
+            const anchor = qs('.media-by--a, .media-heading-name a, a[rel="author"]');
+            const label = (qs('.media-heading-name')?.textContent || '').replace(/\s+/g, ' ').trim();
+            const slug = VideoCards.slugFromHref(anchor?.getAttribute('href'));
+            return slug || label ? { label, slug } : null;
+        }
+        return null;
+    },
+
+    // "Block this channel from feeds" in the browser's right-click menu. Runs
+    // whether or not the feature is mounted on this route, since the menu is
+    // offered on every Rumble page.
+    blockFromMenu(linkUrl) {
+        const target = this._menuTarget(linkUrl);
+        if (!target) {
+            RxToast.show(rxT('toastBlockChannelNoTarget', 'Right-click a video or a channel name to block that channel'));
+            return { ok: true, blocked: false, reason: 'no-channel' };
+        }
+        const channel = target.label || target.slug;
+        const added = this._blockChannel(channel);
+        if (!added) {
+            RxToast.show(rxT('toastChannelAlreadyBlocked', '{channel} is already blocked', { channel }));
+        } else if (!Settings.get(this.id)) {
+            RxToast.show(rxT('toastChannelBlockedWhileOff', 'Blocked {channel}. Turn on Channel Blocker in RumbleX settings to hide it', { channel }));
+        } else {
+            RxToast.show(rxT('toastChannelBlocked', 'Blocked {channel}', { channel }));
+        }
+        return { ok: true, blocked: added, channel: this._norm(channel) };
+    },
+
+    _routeActive() {
+        // Listings, search, channel pages and the related list beside a
+        // video. Account, Studio, Shorts, embeds and playlists have no feed
+        // to filter; a playlist is a list its owner chose.
+        return !['account', 'studio', 'shorts', 'embed', 'playlist'].includes(Page.classify());
+    },
+
     init() {
         if (!Settings.get(this.id)) return;
-        if (!Page.isFeed() && !Page.isHome()) return;
+        if (!this._routeActive()) return;
         this._styleEl = injectStyle(this._css, 'rx-chanblocker-css');
         this._timer = setTimeout(() => {
             this._addBlockButtons();
@@ -7885,11 +8022,19 @@ const ChannelBlocker = {
             });
         });
         this._obs.observe(document.body, { childList: true, subtree: true });
+        // A block or unblock made in another tab, on the options page or from
+        // the right-click menu shows here without a reload.
+        this._unsubscribe = Settings.onExternalChange((isReset, changedKeys) => {
+            if (isReset || !changedKeys || changedKeys.includes('blockedChannels')) this._filterFeed();
+        });
     },
 
     destroy() {
         this._styleEl?.remove();
         this._obs?.disconnect();
+        this._obs = null;
+        this._unsubscribe?.();
+        this._unsubscribe = null;
         clearTimeout(this._timer);
         this._timer = null;
         for (const button of qsa('.rx-block-btn')) button.remove();
@@ -21435,7 +21580,10 @@ async function boot() {
         // the user-visible toast prompts a reload so the new config actually
         // takes effect. (Hot-reload still works from the in-page modal via
         // the Switch change-handler, which destroys + re-inits per feature.)
-        Settings.onExternalChange((isReset) => {
+        Settings.onExternalChange((isReset, changedKeys) => {
+            // A change whose every key a module applies on the spot needs no
+            // reload, and asking for one would be wrong.
+            if (!isReset && changedKeys?.length && changedKeys.every((key) => RX_LIVE_APPLIED_SETTINGS.has(key))) return;
             try {
                 RxToast.show(isReset
                     ? rxT('toastWasReset', 'RumbleX was reset. Reload to see defaults')
@@ -21930,6 +22078,10 @@ async function rxRestoreSnapshot(indexOrAt) {
     }
 }
 
+// The right-click menu is the service worker's; it asks this page what the
+// click was on (see the rxBlockChannelFromMenu message below).
+RxContextTarget.init();
+
 // Listen for control messages from popup / background / options.
 RXPlatform.onMessage((msg, sender, sendResponse) => {
     if (!msg || typeof msg !== 'object') return;
@@ -22094,6 +22246,17 @@ RXPlatform.onMessage((msg, sender, sendResponse) => {
             RxToast.show(String(msg.text || ''));
             sendResponse({ ok: true });
         } catch (e) { sendResponse({ ok: false, reason: String(e?.message || e) }); }
+        return true;
+    }
+    // "Block this channel from feeds" was chosen in the right-click menu.
+    // Only this page knows which card the menu was opened over.
+    if (msg.action === 'rxBlockChannelFromMenu') {
+        try {
+            sendResponse(ChannelBlocker.blockFromMenu(String(msg.linkUrl || '')));
+        } catch (e) {
+            RxErrorLog.record('ChannelBlocker', e, 'menu');
+            sendResponse({ ok: false, reason: String(e?.message || e) });
+        }
         return true;
     }
     // v3.5.0 — chrome.contextMenus probe. Background SW asks the active

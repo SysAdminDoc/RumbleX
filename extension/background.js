@@ -916,18 +916,21 @@ async function rxSyncContextMenus() {
         contexts: ['page', 'video'],
         documentUrlPatterns: docPatterns,
     });
-    // v3.14.0 — Block-channel entry. Shows up on right-click of any
-    // /c/<slug> or /user/<slug> link, or on the watch page itself when
-    // right-clicked on the channel link. The slug-extraction logic in the
-    // click handler accepts both link context (info.linkUrl) and page
-    // context (tab.url for a watch page) and falls through gracefully
-    // when neither has a usable /c/ or /user/ path.
+    // Block-channel entry. The browser applies targetUrlPatterns to link
+    // clicks only, so with the `page` context this entry is offered on every
+    // right-click that is not on a link: a card's creator name is plain text
+    // on current listings. The patterns cover channel links and video links,
+    // because a related-video card is one video link from edge to edge. Which
+    // channel the click means is worked out by the page (see the handler).
     chrome.contextMenus.create({
         id: RX_CM_IDS.blockChannel,
         title: 'Block this channel from feeds',
         contexts: ['link', 'page'],
         documentUrlPatterns: docPatterns,
-        targetUrlPatterns: ['*://rumble.com/c/*', '*://rumble.com/user/*', '*://*.rumble.com/c/*', '*://*.rumble.com/user/*'],
+        targetUrlPatterns: [
+            '*://rumble.com/c/*', '*://rumble.com/user/*', '*://*.rumble.com/c/*', '*://*.rumble.com/user/*',
+            '*://rumble.com/v*', '*://*.rumble.com/v*',
+        ],
     });
     chrome.contextMenus.create({
         id: RX_CM_IDS.openSettings,
@@ -4125,8 +4128,11 @@ async function rxCopyToActiveTab(tabId, text) {
     }
 }
 
+// Named so a test can call the handler the menu runs:
+// chrome.contextMenus.onClicked has no dispatch() outside the browser's menu.
+let rxContextMenuClickListener = null;
 if (chrome.contextMenus) {
-    chrome.contextMenus.onClicked.addListener(async (info, tab) => {
+    rxContextMenuClickListener = async (info, tab) => {
         await rxEnsurePendingResetStartupRecovery();
         if (!tab || typeof tab.id !== 'number') return;
         const tabId = tab.id;
@@ -4164,41 +4170,36 @@ if (chrome.contextMenus) {
                 return;
             }
             case RX_CM_IDS.blockChannel: {
-                // Prefer the link target — that's the channel the user
-                // right-clicked on. Fall back to the page URL when they
-                // right-clicked on a channel page itself.
-                const candidate = info.linkUrl || info.pageUrl || tab.url || '';
-                const slug = rxExtractChannelSlug(candidate);
-                if (!slug) {
-                    // The targetUrlPatterns filter on the entry should
-                    // prevent this, but guard anyway: a creator's display
-                    // name (Killstream) is NOT the channel slug
-                    // (KillstreamLive) — extracting from the URL is the
-                    // only reliable path.
-                    return;
-                }
-                const s = await rxGetSettings();
-                const list = Array.isArray(s.blockedChannels) ? s.blockedChannels.slice() : [];
-                if (list.includes(slug)) {
-                    // No-op when already blocked. Try to surface via a
-                    // page-level toast through the existing in-content
-                    // settings panel — only if the user is on a Rumble tab.
+                // The page does the block. It knows which card the menu was
+                // opened over and the creator name that card shows, and that
+                // name is what every card can be matched on: a channel's URL
+                // slug (KillstreamLive) is not its name (Killstream), and
+                // most cards carry no channel link at all. The page also
+                // hides the cards and reports back to the person.
+                const handled = await new Promise((resolve) => {
                     try {
                         chrome.tabs.sendMessage(tabId, {
-                            action: 'rxShowToast',
-                            text: `Channel "${slug}" already blocked`,
-                        }, () => { void chrome.runtime.lastError; });
-                    } catch {}
-                    return;
-                }
+                            action: 'rxBlockChannelFromMenu',
+                            linkUrl: info.linkUrl || '',
+                        }, { frameId: 0 }, (reply) => {
+                            void chrome.runtime.lastError;
+                            resolve(reply?.ok === true);
+                        });
+                    } catch { resolve(false); }
+                });
+                if (handled) return;
+                // No content script answered (a tab opened before the
+                // extension loaded). Keep what the URL alone gives: the slug
+                // of a channel link or channel page, which matches every
+                // card that links to its channel once the tab reloads.
+                const slug = rxExtractChannelSlug(info.linkUrl || '')
+                    || rxExtractChannelSlug(info.pageUrl || tab.url || '');
+                if (!slug) return;
+                const s = await rxGetSettings();
+                const list = Array.isArray(s.blockedChannels) ? s.blockedChannels.slice() : [];
+                if (list.includes(slug)) return;
                 list.push(slug);
                 await rxSetSettings({ blockedChannels: list });
-                try {
-                    chrome.tabs.sendMessage(tabId, {
-                        action: 'rxShowToast',
-                        text: `Blocked channel "${slug}" (${list.length} total). Reload feed to apply.`,
-                    }, () => { void chrome.runtime.lastError; });
-                } catch {}
                 return;
             }
             case RX_CM_IDS.openSettings: {
@@ -4208,7 +4209,8 @@ if (chrome.contextMenus) {
                 return;
             }
         }
-    });
+    };
+    chrome.contextMenus.onClicked.addListener(rxContextMenuClickListener);
 }
 
 const RX_MESSAGE_SENDER = Object.freeze({

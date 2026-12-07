@@ -2588,5 +2588,21 @@
   "closeAutoplayQueue": {
     "message": "Fermer la file de lecture automatique",
     "description": "In-page UI string (shared core)."
+  },
+  "toastBlockChannelNoTarget": {
+    "message": "Faites un clic droit sur une vidéo ou un nom de chaîne pour bloquer cette chaîne",
+    "description": "In-page UI string (shared core)."
+  },
+  "toastChannelAlreadyBlocked": {
+    "message": "{channel} est déjà bloquée",
+    "description": "In-page UI string (shared core)."
+  },
+  "toastChannelBlockedWhileOff": {
+    "message": "{channel} bloquée. Activez le Bloqueur de chaînes dans les paramètres de RumbleX pour la masquer",
+    "description": "In-page UI string (shared core)."
+  },
+  "toastChannelBlocked": {
+    "message": "{channel} bloquée",
+    "description": "In-page UI string (shared core)."
   }
 }

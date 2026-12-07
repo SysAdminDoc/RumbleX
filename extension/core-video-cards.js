@@ -41,6 +41,17 @@ const VideoCards = {
     channelAnchor(card) {
         return card.querySelector('[rel="author"], a[href*="/c/"], a[href*="/user/"]');
     },
+    // The channel's URL slug (`/c/<slug>` or `/user/<slug>`), lowercase, or ''.
+    // Only some cards link to their channel: current public listings and the
+    // watch page's related list show the display name and nothing else.
+    slugFromHref(href) {
+        const match = String(href || '').match(/^(?:[a-z]+:)?(?:\/\/[^/]+)?\/(?:c|user)\/([^/?#]+)/i);
+        if (!match) return '';
+        try { return decodeURIComponent(match[1]).toLowerCase(); } catch { return match[1].toLowerCase(); }
+    },
+    channelSlug(card) {
+        return this.slugFromHref(this.channelAnchor(card)?.getAttribute('href'));
+    },
     url(card) {
         const raw = card.getAttribute('url')
             || card.querySelector('a[href*="/v"]')?.getAttribute('href')
