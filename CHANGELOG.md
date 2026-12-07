@@ -2,23 +2,23 @@
 
 All notable changes to RumbleX will be documented in this file.
 
-## Unreleased
+## [3.62.0] - 2026-12-07
 
 ### Added
 
-- SponsorBlock can share segments with a SponsorBlock-compatible server you run yourself, in the browser extension. Choose "Share with my own server" under Segment Server Sharing in Options and enter the server's address. Each watch page then asks that server about the video using a short hash instead of the Rumble link, and adds what it finds to your own segments. Server segments are tagged in the panel and follow the same per-category skip and undo settings as your own.
-- The SponsorBlock panel has a Send to my server button that sends your sponsor, self-promo, interaction, intro and outro segments to that server. It shows up once you have a submitter ID, and nothing is ever sent without a click. Spoiler, loud-noise and flashing-lights segments stay on your device.
-- Options can generate a submitter ID and test the connection to your server. The ID is left out of ordinary exports like your other credentials, and SponsorBlock's public servers aren't accepted as an address.
+- In the browser extension, SponsorBlock can now share segments with a SponsorBlock-compatible server you run yourself. Choose "Share with my own server" under Segment Server Sharing in Options and enter the server's address. Each watch page then asks that server about the video by a short hash, never the Rumble link, and adds what it finds to your own segments. Server segments carry a tag in the panel and follow the same per-category skip and undo settings as yours.
+- The SponsorBlock panel has a Send to my server button that sends your sponsor, self-promo, interaction, intro and outro segments to that server. It shows up once you have a submitter ID, and it doesn't send anything until you click it. Spoiler, loud-noise and flashing-lights segments stay on your device.
+- Options can generate a submitter ID and test the connection to your server. Ordinary exports leave the ID out, the same as your other credentials, and Options won't take SponsorBlock's public servers as the address.
 - Rant Persist now saves gifted subs and incoming raids from live chat alongside each video's rants. Rant stats in Options shows them next to the rant totals without adding them to the rant count or the dollar figure, and the CSV export gets kind and gifts columns at the end. A gift that also comes through the Live Stream API is counted once.
 
 ### Fixed
 
 - "Block this channel from feeds" in the right-click menu now blocks the channel of the video you right-clicked. It used to do nothing unless the click landed on a channel link, and most video cards don't have one.
-- Blocked channels disappear right away in every open Rumble tab, with no reload. Cards are matched by the creator name they show, so a block made on one listing holds on the others. Lists saved by earlier versions keep working.
+- Blocked channels disappear right away in every open Rumble tab, with no reload. RumbleX matches cards by the creator name they show, so a block made on one listing holds on the others. Lists saved by earlier versions keep working.
 - Channel Blocker now filters search results, browse pages, reposts on other channels' pages and the related videos beside a player. A blocked channel's own page still shows its videos.
 - Right-clicking somewhere that has no channel now says what to click instead of doing nothing.
 - Changing a setting on a Rumble page no longer shows "Settings changed elsewhere. Reload to apply" in that same tab.
-- Saved rants now keep their message. The archive was reading the wrong part of the row, so the text came out blank and a second rant from the same person at the same price was dropped.
+- Saved rants now keep their message. The archive read the wrong part of the row, so the text came out blank and a second rant from the same person at the same price was dropped.
 
 ## [3.61.0] - 2026-09-25
 

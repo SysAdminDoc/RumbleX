@@ -1,6 +1,6 @@
 # RumbleX
 
-![Version](https://img.shields.io/badge/version-v3.61.0-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Platform](https://img.shields.io/badge/platform-Extension%20%2B%20Userscript-lightgrey) ![Chromium](https://img.shields.io/badge/chromium-111%2B-blue) ![Firefox](https://img.shields.io/badge/firefox-121%2B-orange)
+![Version](https://img.shields.io/badge/version-v3.62.0-blue) ![License](https://img.shields.io/badge/license-MIT-green) ![Platform](https://img.shields.io/badge/platform-Extension%20%2B%20Userscript-lightgrey) ![Chromium](https://img.shields.io/badge/chromium-111%2B-blue) ![Firefox](https://img.shields.io/badge/firefox-121%2B-orange)
 
 **Rumble, rebuilt around the way you watch.** RumbleX is an open-source control layer for Rumble with cleaner pages, serious download tools, a better player, and local-first privacy. Pick only the features you want. Leave the rest off.
 
@@ -37,7 +37,19 @@
 
 All builds use the same checked page-feature core. Release checks verify that the extension and generated userscripts have not drifted apart.
 
-### What's new in v3.61.0
+### What's new in v3.62.0
+
+This one answers two reports from the issue tracker. One asked for SponsorBlock support, and the other found channel blocking doing nothing.
+
+- **Share SponsorBlock segments with your own server.** Point RumbleX at a SponsorBlock-compatible server you run and watch pages pick up its segments next to yours. Sending only happens when you click the panel's button. Extension builds only.
+- **Block a channel from any video card.** Right-click a video to block its channel. It disappears from every open Rumble tab without a reload, and the block now covers search, browse pages, reposts and the related videos beside a player.
+- **Gifted subs and raids join the rant archive.** Rant stats in Options counts them beside your rants, and both exports include them.
+- **Saved rants keep their message.** Earlier builds stored the text blank.
+
+<details>
+<summary><strong>Earlier release highlights</strong></summary>
+
+### What's new in v3.61
 
 This release is a full reliability and interface pass across the extension, userscripts, Options, popup, Theater, chat, downloads, backups, and release tooling.
 
@@ -49,9 +61,6 @@ This release is a full reliability and interface pass across the extension, user
 - **Themes now reach every owned surface.** Injected panels use the active palette rather than hidden Catppuccin color literals. Aurora and Solar Ember remain first-class choices beside the five established palettes.
 - **Long-running pages do less work.** Route-bound features remount cleanly, staged chat rows are processed once, and concurrent media probes share their first storage read.
 - **Release packages are harder to contaminate.** The release gate requires a clean tree, copies tracked files only, verifies Firefox source contents, and ships Mediabunny 1.60.0 with pinned provenance.
-
-<details>
-<summary><strong>Earlier release highlights</strong></summary>
 
 ### What's new in v3.60
 
@@ -449,7 +458,7 @@ ssh-keygen -Y verify -f allowed_signers -I release@rumblex -n file \
 
 A `Good "file" signature` result means the checksums came from the key published in this repository. If either check fails, do not install the files. The only official sources are this repository's Releases page and the raw userscript URLs above; copies elsewhere are not ours.
 
-v3.61.0 is unsigned because the project does not yet have a published release signing identity. Use `SHA256SUMS.txt` to verify download integrity, and treat the lack of a signature as an explicit limit on provenance.
+v3.62.0 is unsigned because the project does not yet have a published release signing identity. Use `SHA256SUMS.txt` to verify download integrity, and treat the lack of a signature as an explicit limit on provenance.
 
 ### Request-shield support matrix
 

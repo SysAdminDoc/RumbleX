@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         RumbleX Lite
 // @namespace    https://github.com/SysAdminDoc/RumbleX
-// @version      3.61.0
+// @version      3.62.0
 // @description  Rumble enhancement suite (Lite). The same shared feature core, without bundled transmuxers. Downloads save the raw stream; MP4 remux needs the full build or the extension.
 // @author       SysAdminDoc
 // @match        https://rumble.com/*
@@ -23,7 +23,7 @@
 // @updateURL    https://github.com/SysAdminDoc/RumbleX/raw/main/RumbleX.lite.user.js
 // ==/UserScript==
 
-// Generated from the shared extension core files. Shared runtime SHA-256: 2df8858ef8a6da4fb60b1cb1bc96250c38364348779c7d805848d305b2fa9948
+// Generated from the shared extension core files. Shared runtime SHA-256: 1b7457d7e4c987dd942801b935868e978a8fb5c7967dc733ab8609f73870011f
 // RumbleX shared settings schema. This file is the canonical source for
 // defaults and trust-boundary normalization across content, options, popup,
 // background profile/Gist restores, and the generated userscript.
@@ -308,7 +308,16 @@
         perChannelVolumeMemory: false,
         autoplayBlockMode: 'relatedEndpointAndPlayer',
         clipExportFormat: 'mp4',
+        // 'localOnly' keeps SponsorBlock segments on this device. 'community'
+        // also looks segments up on, and sends them to, a SponsorBlock-
+        // compatible server the user runs. Nothing is requested until the
+        // address below is filled in; no address ships with RumbleX.
         segmentSkipMode: 'localOnly',
+        segmentServerUrl: '',
+        // The private userID the user's server keys submissions by. Made only
+        // when the user presses Generate (or types one), and treated as a
+        // credential: left out of ordinary exports.
+        segmentSubmitterId: '',
         // Per-category skip behavior: 'auto' | 'once' | 'notice'. Absent
         // categories fall back to auto-skip.
         sponsorCategoryBehavior: {},
@@ -450,6 +459,7 @@
         'encryptedGistSyncToken',
         'encryptedGistSyncId',
         'liveStreamApiUrl',
+        'segmentSubmitterId',
     ]);
     const SECRET_SETTING_KEY_SET = new Set(SECRET_SETTING_KEYS);
     const DIAGNOSTIC_SECRET_KEY_RE = /(?:authorization|cookie|credential|password|passphrase|secret|bearer|webhook|access[_-]?token|refresh[_-]?token|api[_-]?key|private[_-]?key|signature|signed[_-]?url|github[_-]?pat)/i;
@@ -503,6 +513,10 @@
         'spoiler', 'loudNoise', 'flashingLights',
     ]);
     const SPONSOR_BEHAVIORS = new Set(['auto', 'once', 'notice']);
+    // RumbleX categories a stock SponsorBlock server also knows. These are the
+    // only ones looked up on or sent to the user's segment server; the
+    // RumbleX-only categories above stay on this device.
+    const SEGMENT_SERVER_CATEGORIES = Object.freeze(['sponsor', 'selfpromo', 'interaction', 'intro', 'outro']);
 
     function isPlainObject(value) {
         if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
@@ -584,6 +598,37 @@
             if (!key || !/^[A-Za-z0-9_.~-]{8,300}$/.test(key)) return null;
             return `https://rumble.com${parsed.pathname}?key=${encodeURIComponent(key)}`;
         } catch { return null; }
+    }
+
+    // The address of a SponsorBlock-compatible server the user runs, reduced
+    // to scheme, host, port and an optional path prefix. Credentials, a query
+    // or a fragment make it invalid rather than being quietly dropped, so what
+    // is stored is exactly what gets contacted. SponsorBlock's own public
+    // servers (ajay.app, ajay.pw) are refused: derived Rumble keys must never
+    // be sent there, whatever a backup or a typo says.
+    function safeSegmentServerUrl(value) {
+        const text = safeString(value, 400);
+        if (!text) return null;
+        const trimmed = text.trim();
+        if (!trimmed || /[?#\s\\]/.test(trimmed)) return null;
+        try {
+            const parsed = new URL(trimmed);
+            if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+            if (parsed.username || parsed.password) return null;
+            const host = parsed.hostname.toLowerCase().replace(/\.+$/, '');
+            if (!host) return null;
+            if (/(?:^|\.)ajay\.(?:app|pw)$/.test(host)) return null;
+            const path = parsed.pathname.replace(/\/+$/, '');
+            if (!/^(?:\/[A-Za-z0-9._~%-]+)*$/.test(path)) return null;
+            const out = parsed.origin + path;
+            return out.length <= 200 ? out : null;
+        } catch { return null; }
+    }
+
+    // A stock server wants a userID of at least 30 characters. Generated ids
+    // are 36 base64url characters; anything outside this shape is refused.
+    function safeSegmentSubmitterId(value) {
+        return typeof value === 'string' && /^[A-Za-z0-9_-]{30,64}$/.test(value) ? value : null;
     }
 
     function redactPathSegment(segment) {
@@ -733,6 +778,14 @@
             }
             if (key === 'liveStreamApiUrl') {
                 out[key] = safeLiveStreamApiUrl(value) || '';
+                continue;
+            }
+            if (key === 'segmentServerUrl') {
+                out[key] = safeSegmentServerUrl(value) || '';
+                continue;
+            }
+            if (key === 'segmentSubmitterId') {
+                out[key] = safeSegmentSubmitterId(value) || '';
                 continue;
             }
             if (key === 'autoplayQueue') {
@@ -887,7 +940,6 @@
 
         // Download and export preferences the download pipeline ignores.
         clipExportFormat: 'Clip export always writes MP4.',
-        segmentSkipMode: 'SponsorBlock segments are always local-only.',
         downloadQualityPreference: 'Downloader always offers every rendition.',
         downloadLiveStreams: 'Live-stream downloads are gated by page state, not this key.',
         downloadShorts: 'Shorts downloads are gated by page state, not this key.',
@@ -940,6 +992,9 @@
             safeRumbleUrl,
             safeWebhookUrl,
             safeLiveStreamApiUrl,
+            safeSegmentServerUrl,
+            safeSegmentSubmitterId,
+            SEGMENT_SERVER_CATEGORIES,
             SECRET_SETTING_KEYS,
             TRACKING_QUERY_KEYS,
             redactUrl,
@@ -959,7 +1014,7 @@
 'use strict';
 
 (() => {
-    const VERSION = "3.61.0";
+    const VERSION = "3.62.0";
     const ASSETS = Object.freeze({});
     const MESSAGES = Object.freeze({
   "extName": "RumbleX",
@@ -1609,7 +1664,38 @@
   "rumbleVideoUrl": "Rumble video URL",
   "pasteRumbleUrl": "Paste Rumble URL...",
   "add": "Add",
-  "closeAutoplayQueue": "Close autoplay queue"
+  "closeAutoplayQueue": "Close autoplay queue",
+  "toastBlockChannelNoTarget": "Right-click a video or a channel name to block that channel",
+  "toastChannelAlreadyBlocked": "{channel} is already blocked",
+  "toastChannelBlockedWhileOff": "Blocked {channel}. Turn on Channel Blocker in RumbleX settings to hide it",
+  "toastChannelBlocked": "Blocked {channel}",
+  "sbTitleServer": "SponsorBlock (local + your server)",
+  "sbServerTag": "Server",
+  "sbServerChecking": "Checking your segment server…",
+  "sbServerFound": "Segments from your server: {count}",
+  "sbServerNone": "Your server has no segments for this video",
+  "sbServerUnreachable": "Could not reach your segment server",
+  "sbSendServer": "Send to my server",
+  "sbSending": "Sending…",
+  "sbSendOk": "Sent to your server: {count}",
+  "sbSendDuplicate": "Your server already has these segments",
+  "sbSendRejected": "Your server turned these segments down",
+  "sbSendRateLimited": "Your server asked to slow down. Try again in a minute",
+  "sbSendInvalid": "Your server says these segments are not valid",
+  "sbSendNothing": "Nothing here your server can take",
+  "sbSendFailed": "Could not send segments to your server",
+  "segmentServerGenerate": "Generate",
+  "segmentServerGenerated": "New submitter ID made. Save to keep it.",
+  "segmentServerTest": "Test connection",
+  "segmentServerTesting": "Testing…",
+  "segmentServerTestOk": "Connected. Your server answered.",
+  "segmentServerTestDisabled": "Set Segment Server Sharing to \"Share with my own server\" and save first.",
+  "segmentServerTestNoAddress": "Enter your server address and save first.",
+  "segmentServerTestTimeout": "Your server did not answer within 6 seconds.",
+  "segmentServerTestHttp": "Your server answered with an error (HTTP {status}).",
+  "segmentServerTestInvalid": "Something answered, but it does not look like a SponsorBlock server.",
+  "segmentServerTestFailed": "Could not reach your server. Check the address and that the server is running.",
+  "segmentServerTestSaveFirst": "Save your changes first. The test uses the saved address."
 });
     const STORAGE_KEYS_WITH_CHANGE_EVENTS = ['rx_settings'];
     const ALLOWED_REQUEST_HOSTS = ['rumble.com', 'rumble.cloud', '1a-1791.com'];
@@ -2018,6 +2104,9 @@
             // No privileged background, so probes stay on the page origin
             // and live or die by the CDN CORS headers.
             proxiedMediaProbe: false,
+            // Segment-server sharing needs the extension's background worker;
+            // the userscript keeps SponsorBlock segments local-only.
+            segmentServer: false,
         }),
         storage,
         fetch: platformFetch,
@@ -2393,6 +2482,15 @@ const Selectors = {
         'chat.composer':      { stable: 'form.chat-message-form textarea', fallback: '.chat--input textarea, .chat--input' },
         'rant.item':          { stable: '.chat-history--rant[data-level]', fallback: '.chat-history--rant' },
         'rant.price':         { stable: '.chat-history--rant-price', fallback: '[class*="rant-price"]' },
+        // Gifted-sub and incoming-raid chat rows. Rumble builds both from
+        // templates every live page ships (js-template-gift-message,
+        // js-template-incoming-raid-message); these are those templates' hooks.
+        'gift.author':        { stable: '.js-chat-gift__author-name', fallback: '[class*="chat-gift__author-name"]' },
+        'gift.count':         { stable: '.js-chat-gift__gift-count', fallback: '[class*="chat-gift__gift-count"]' },
+        'gift.description':   { stable: '.js-chat-gift__gift-description', fallback: '[class*="chat-gift__gift-description"]' },
+        'raid.item':          { stable: 'li.chat-history__incoming-raid-container', fallback: '[class*="incoming-raid-container"]' },
+        'raid.owner':         { stable: '[data-js="raid_owner_name"]', fallback: '[class*="incoming-raid-content-message"] strong' },
+        'raid.ownerLink':     { stable: '[data-js="raid_owner_url"]', fallback: '[class*="incoming-raid-content-message"] a[href]' },
         'modal.portal':       { stable: '#portal[data-js="portal"]', fallback: '#portal' },
         'modal.overlay':      { stable: '[data-js="modal__overlay"]', fallback: '[hx-ext="modal"]' },
         'theme.group':        { stable: '.theme-option-group', fallback: '[class*="theme-option"]' },
@@ -2503,6 +2601,22 @@ const Selectors = {
             }
         } catch {}
         return [];
+    },
+    // Whether `el` itself is the surface, for callers that start from a node
+    // and need to know what kind of row it is.
+    matches(key, el) {
+        const entry = this._map[key];
+        if (!entry || !(el instanceof Element)) return false;
+        try {
+            if (el.matches(entry.stable)) return true;
+        } catch {}
+        try {
+            if (el.matches(entry.fallback)) {
+                this._note(key, 'fallback');
+                return true;
+            }
+        } catch {}
+        return false;
     },
     findVisible(key, root) {
         const entry = this._map[key];
@@ -2697,6 +2811,17 @@ const VideoCards = {
     },
     channelAnchor(card) {
         return card.querySelector('[rel="author"], a[href*="/c/"], a[href*="/user/"]');
+    },
+    // The channel's URL slug (`/c/<slug>` or `/user/<slug>`), lowercase, or ''.
+    // Only some cards link to their channel: current public listings and the
+    // watch page's related list show the display name and nothing else.
+    slugFromHref(href) {
+        const match = String(href || '').match(/^(?:[a-z]+:)?(?:\/\/[^/]+)?\/(?:c|user)\/([^/?#]+)/i);
+        if (!match) return '';
+        try { return decodeURIComponent(match[1]).toLowerCase(); } catch { return match[1].toLowerCase(); }
+    },
+    channelSlug(card) {
+        return this.slugFromHref(this.channelAnchor(card)?.getAttribute('href'));
     },
     url(card) {
         const raw = card.getAttribute('url')
@@ -3155,7 +3280,7 @@ const MediaProbeCache = {
 };
 
 
-// RumbleX v3.61.0 - Shared Content Core
+// RumbleX v3.62.0 - Shared Content Core
 // Rumble enhancement suite - Chrome/Firefox extension
 'use strict';
 
@@ -3165,7 +3290,7 @@ const MediaProbeCache = {
 // DOM feature ship from one canonical source.
 const RXPlatform = globalThis.RumbleXPlatform;
 if (!RXPlatform) throw new Error('RumbleX platform adapter is missing');
-const VERSION = RXPlatform.version || '3.61.0';
+const VERSION = RXPlatform.version || '3.62.0';
 /**
  * In-page translation lookup.
  *
@@ -3468,8 +3593,15 @@ const Settings = {
         this.set(key, v);
         return v;
     },
+    // Handlers get (isReset, changedKeys). changedKeys is the list of settings
+    // another tab or surface changed; it is undefined where the whole object
+    // was replaced. Returns a function that removes the handler.
     onExternalChange(fn) {
         this._externalHandlers.push(fn);
+        return () => {
+            const index = this._externalHandlers.indexOf(fn);
+            if (index >= 0) this._externalHandlers.splice(index, 1);
+        };
     },
     _applyReplacement(newValue, generation) {
         const isReset = newValue === undefined;
@@ -3512,6 +3644,8 @@ const Settings = {
         const incoming = isReset ? '__reset__' : JSON.stringify(newValue);
         if (incoming === this._lastWritten) return; // our own write, ignore
 
+        const before = this._cache || {};
+        let changedKeys;
         if (isReset) {
             // Reset is explicit user intent: wipe pending too so we don't
             // resurrect discarded values on the next flush.
@@ -3533,12 +3667,18 @@ const Settings = {
                     if (k in this._cache) merged[k] = this._cache[k];
                 }
             }
+            changedKeys = Object.keys(merged)
+                .filter((key) => JSON.stringify(merged[key]) !== JSON.stringify(before[key]));
             this._cache = merged;
         }
         this._cacheEpoch += 1;
         this._lastWritten = incoming;
-        for (const fn of this._externalHandlers) {
-            try { fn(isReset); } catch (e) { console.warn('[RumbleX] external-change handler failed:', e); }
+        // The storage event for this tab's own write can arrive before the
+        // write's reply does. Nothing differs from what the tab already
+        // holds, so there is nothing to tell anyone about.
+        if (!isReset && changedKeys.length === 0) return;
+        for (const fn of this._externalHandlers.slice()) {
+            try { fn(isReset, changedKeys); } catch (e) { console.warn('[RumbleX] external-change handler failed:', e); }
         }
     },
 };
@@ -10912,12 +11052,33 @@ const WatchProgress = {
 // ═══════════════════════════════════════════
 //  FEATURE: Channel Blocker
 // ═══════════════════════════════════════════
+// Settings a module re-reads the moment another tab, the options page or the
+// service worker changes them, so no reload is needed to see the result.
+const RX_LIVE_APPLIED_SETTINGS = new Set(['blockedChannels']);
+
+// What the last right-click landed on. The browser tells the service worker's
+// menu handler a link URL at most, and most cards carry no channel link, so
+// the page has to remember which card the menu was opened over.
+const RxContextTarget = {
+    _node: null,
+    _bound: false,
+    init() {
+        if (this._bound) return;
+        this._bound = true;
+        document.addEventListener('contextmenu', (event) => {
+            this._node = event.target instanceof Element ? event.target : null;
+        }, { capture: true, passive: true });
+    },
+    get() { return this._node?.isConnected ? this._node : null; },
+};
+
 const ChannelBlocker = {
     id: 'channelBlocker',
     name: 'Channel Blocker',
     _styleEl: null,
     _obs: null,
     _timer: null,
+    _unsubscribe: null,
 
     _css: `
         .rx-block-btn {
@@ -10976,42 +11137,79 @@ const ChannelBlocker = {
         return Settings.get('blockedChannels') || [];
     },
 
+    // One spelling for a channel wherever it comes from: a card attribute,
+    // link text broken across lines, or a list typed into the options page.
+    _norm(value) {
+        return String(value || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    },
+
+    // Returns true when the channel was added, false when it was already there.
     _blockChannel(name) {
+        const normalized = this._norm(name);
+        if (!normalized) return false;
         const blocked = this._getBlocked();
-        const normalized = name.trim().toLowerCase();
-        if (blocked.includes(normalized)) return;
-        blocked.push(normalized);
-        Settings.set('blockedChannels', blocked);
-        this._filterFeed();
+        if (blocked.some((entry) => this._norm(entry) === normalized)) return false;
+        Settings.set('blockedChannels', [...blocked, normalized]);
+        this._refilter();
+        return true;
     },
 
     _unblockChannel(name) {
-        let blocked = this._getBlocked();
-        blocked = blocked.filter(c => c !== name.trim().toLowerCase());
-        Settings.set('blockedChannels', blocked);
-        this._filterFeed();
+        const normalized = this._norm(name);
+        Settings.set('blockedChannels', this._getBlocked().filter((entry) => this._norm(entry) !== normalized));
+        this._refilter();
+    },
+
+    // The list can change while the feature is off or not mounted on this
+    // route (the menu and the settings chips work everywhere). Cards are only
+    // touched where the feature is running.
+    _refilter() {
+        if (this._obs) this._filterFeed();
+    },
+
+    // Everything a blocked entry can match a card on. Every card shows the
+    // display name; only some link to the channel, and the slug in that link
+    // is rarely the name (Killstream lives at /c/KillstreamLive). A list may
+    // hold either: the card button and the menu store the name, releases up
+    // to 3.61.0 stored the slug of a right-clicked link.
+    _cardKeys(entry) {
+        return { name: this._norm(VideoCards.channel(entry)), slug: VideoCards.channelSlug(entry) };
+    },
+
+    // The channel whose page this is, or ''. Its own videos stay listed there:
+    // someone who opens a blocked channel's page went there on purpose.
+    _pageSlug() {
+        return Page.isChannel() ? VideoCards.slugFromHref(location.pathname) : '';
+    },
+
+    _isOwnPageCard(keys, pageSlug) {
+        return !!pageSlug && (!keys.slug || keys.slug === pageSlug);
     },
 
     _filterFeed() {
-        const blocked = this._getBlocked();
+        const blocked = new Set(this._getBlocked().map((entry) => this._norm(entry)));
+        const pageSlug = this._pageSlug();
 
         for (const entry of VideoCards.all()) {
-            const name = VideoCards.channel(entry).toLowerCase();
-            if (!name) continue;
-            if (blocked.includes(name)) {
-                entry.classList.add('rx-blocked-channel');
-            } else {
-                entry.classList.remove('rx-blocked-channel');
-            }
+            const keys = this._cardKeys(entry);
+            const hide = blocked.size > 0
+                && !this._isOwnPageCard(keys, pageSlug)
+                && ((!!keys.name && blocked.has(keys.name)) || (!!keys.slug && blocked.has(keys.slug)));
+            entry.classList.toggle('rx-blocked-channel', hide);
         }
     },
 
     _addBlockButtons() {
+        // The related list beside a video is one link per card with no room
+        // for a control; the right-click entry covers it.
+        if (Page.isWatch()) return;
+        const pageSlug = this._pageSlug();
         for (const entry of VideoCards.all()) {
             if (entry.querySelector('.rx-block-btn')) continue;
             const channelName = VideoCards.channel(entry);
             const channelEl = VideoCards.channelAnchor(entry);
             if (!channelName) continue;
+            if (this._isOwnPageCard(this._cardKeys(entry), pageSlug)) continue;
 
             const btn = document.createElement('button');
             btn.className = 'rx-block-btn';
@@ -11027,9 +11225,73 @@ const ChannelBlocker = {
         }
     },
 
+    // The channel a menu click means, most specific first: the card under the
+    // pointer, then a right-clicked channel link, then the page's own channel.
+    _menuTarget(linkUrl) {
+        const node = RxContextTarget.get();
+        const linkSlug = VideoCards.slugFromHref(linkUrl);
+        const card = node?.closest(VideoCards.selector) || null;
+        if (card) {
+            const label = VideoCards.channel(card).replace(/\s+/g, ' ').trim();
+            const slug = VideoCards.channelSlug(card);
+            // A channel link inside a card names that card's channel. If it
+            // names another one (a repost credit), the link wins below.
+            if (label && (!linkSlug || !slug || slug === linkSlug)) return { label, slug: slug || linkSlug };
+        }
+        if (linkSlug) {
+            const anchor = node?.closest('a[href]');
+            const named = anchor && VideoCards.slugFromHref(anchor.getAttribute('href')) === linkSlug
+                ? (anchor.querySelector('.media-heading-name') || anchor).textContent.replace(/\s+/g, ' ').trim()
+                : '';
+            // Link text is only a name when it is short; a link wrapping a
+            // whole card or an avatar is not.
+            return { label: named && named.length <= 80 ? named : '', slug: linkSlug };
+        }
+        if (Page.isChannel()) {
+            const slug = this._pageSlug();
+            const label = (qs('.channel-header--title')?.textContent || '').replace(/\s+/g, ' ').trim();
+            return slug || label ? { label, slug } : null;
+        }
+        if (Page.isWatch()) {
+            const anchor = qs('.media-by--a, .media-heading-name a, a[rel="author"]');
+            const label = (qs('.media-heading-name')?.textContent || '').replace(/\s+/g, ' ').trim();
+            const slug = VideoCards.slugFromHref(anchor?.getAttribute('href'));
+            return slug || label ? { label, slug } : null;
+        }
+        return null;
+    },
+
+    // "Block this channel from feeds" in the browser's right-click menu. Runs
+    // whether or not the feature is mounted on this route, since the menu is
+    // offered on every Rumble page.
+    blockFromMenu(linkUrl) {
+        const target = this._menuTarget(linkUrl);
+        if (!target) {
+            RxToast.show(rxT('toastBlockChannelNoTarget', 'Right-click a video or a channel name to block that channel'));
+            return { ok: true, blocked: false, reason: 'no-channel' };
+        }
+        const channel = target.label || target.slug;
+        const added = this._blockChannel(channel);
+        if (!added) {
+            RxToast.show(rxT('toastChannelAlreadyBlocked', '{channel} is already blocked', { channel }));
+        } else if (!Settings.get(this.id)) {
+            RxToast.show(rxT('toastChannelBlockedWhileOff', 'Blocked {channel}. Turn on Channel Blocker in RumbleX settings to hide it', { channel }));
+        } else {
+            RxToast.show(rxT('toastChannelBlocked', 'Blocked {channel}', { channel }));
+        }
+        return { ok: true, blocked: added, channel: this._norm(channel) };
+    },
+
+    _routeActive() {
+        // Listings, search, channel pages and the related list beside a
+        // video. Account, Studio, Shorts, embeds and playlists have no feed
+        // to filter; a playlist is a list its owner chose.
+        return !['account', 'studio', 'shorts', 'embed', 'playlist'].includes(Page.classify());
+    },
+
     init() {
         if (!Settings.get(this.id)) return;
-        if (!Page.isFeed() && !Page.isHome()) return;
+        if (!this._routeActive()) return;
         this._styleEl = injectStyle(this._css, 'rx-chanblocker-css');
         this._timer = setTimeout(() => {
             this._addBlockButtons();
@@ -11042,11 +11304,19 @@ const ChannelBlocker = {
             });
         });
         this._obs.observe(document.body, { childList: true, subtree: true });
+        // A block or unblock made in another tab, on the options page or from
+        // the right-click menu shows here without a reload.
+        this._unsubscribe = Settings.onExternalChange((isReset, changedKeys) => {
+            if (isReset || !changedKeys || changedKeys.includes('blockedChannels')) this._filterFeed();
+        });
     },
 
     destroy() {
         this._styleEl?.remove();
         this._obs?.disconnect();
+        this._obs = null;
+        this._unsubscribe?.();
+        this._unsubscribe = null;
         clearTimeout(this._timer);
         this._timer = null;
         for (const button of qsa('.rx-block-btn')) button.remove();
@@ -18472,14 +18742,15 @@ const RantArchive = {
         return Number.isFinite(value) && value > 0 ? value : 0;
     },
 
-    // Gifted subs from Rumble's Live Stream API sit in the same per-video list
-    // as rants, marked kind: 'gift'. They carry no price, so they are counted
+    // Gifted subs and incoming raids sit in the same per-video list as rants,
+    // marked kind: 'gift' or 'raid'. They carry no price, so they are counted
     // on their own and never pad the rant count or the total.
     totals(entries) {
         const all = Array.isArray(entries) ? entries : [];
-        const list = all.filter((entry) => entry?.kind !== 'gift');
+        const list = all.filter((entry) => entry?.kind !== 'gift' && entry?.kind !== 'raid');
         const gifts = all.filter((entry) => entry?.kind === 'gift')
             .reduce((sum, entry) => sum + (Number(entry.gifts) || 1), 0);
+        const raids = all.filter((entry) => entry?.kind === 'raid').length;
         let amount = 0;
         const byUser = new Map();
         for (const entry of list) {
@@ -18492,7 +18763,7 @@ const RantArchive = {
             .sort((a, b) => b[1] - a[1])
             .slice(0, 5)
             .map(([user, total]) => ({ user, total }));
-        return { count: list.length, amount: Math.round(amount * 100) / 100, supporters: byUser.size, top, gifts };
+        return { count: list.length, amount: Math.round(amount * 100) / 100, supporters: byUser.size, top, gifts, raids };
     },
 
     toCsv(entries) {
@@ -18504,11 +18775,12 @@ const RantArchive = {
         // reads the older columns by position keeps working.
         const lines = ['user,price,amount,level,text,timestamp,kind,gifts'];
         for (const entry of (Array.isArray(entries) ? entries : [])) {
-            const gift = entry?.kind === 'gift';
+            const kind = entry?.kind === 'gift' || entry?.kind === 'raid' ? entry.kind : 'rant';
+            const rant = kind === 'rant';
             lines.push([
-                entry?.user, gift ? '' : entry?.price, gift ? 0 : this.parseAmount(entry?.price), gift ? '' : entry?.level, entry?.text,
+                entry?.user, rant ? entry?.price : '', rant ? this.parseAmount(entry?.price) : 0, rant ? entry?.level : '', entry?.text,
                 entry?.ts ? new Date(entry.ts).toISOString() : '',
-                gift ? 'gift' : 'rant', gift ? (Number(entry.gifts) || 1) : '',
+                kind, kind === 'gift' ? (Number(entry.gifts) || 1) : '',
             ].map(esc).join(','));
         }
         return lines.join('\n');
@@ -18773,7 +19045,8 @@ const RantPersist = {
         const videoId = this._videoIdRaw();
         if (!videoId) return;
         try {
-            const slice = (this._cached || []).filter((entry) => entry?.kind !== 'gift').slice(-this._MIRROR_MAX_PER_VIDEO);
+            // Gifts and raids go along, marked by kind, so Options can count them.
+            const slice = (this._cached || []).slice(-this._MIRROR_MAX_PER_VIDEO);
             const lastTs = slice.length ? slice[slice.length - 1].ts || Date.now() : Date.now();
             const entry = {
                 title: this._videoTitle() || videoId,
@@ -18839,18 +19112,14 @@ const RantPersist = {
     _cache(rantEl) {
         const priceEl = rantEl.querySelector('.chat-history--rant-price');
         const userEl = rantEl.querySelector('.chat-history--username, .chat-history--rant-username');
-        const textEl = rantEl.querySelector('.chat--message, .chat-history--message');
+        // Rumble's rant template holds the message in .chat-history--rant-text.
+        const textEl = rantEl.querySelector('.chat-history--rant-text, .chat-history--message, .chat--message');
         // Rumble stages row children across several mutations. Wait for the
         // identifying fields instead of permanently caching a half-built row.
         const level = rantEl.getAttribute('data-level') || '1';
         // Strip RX-injected children when reading the username so the cache
         // stores the real chatter name (consistent with rxReadUsername).
-        let user = '';
-        if (userEl) {
-            const clone = userEl.cloneNode(true);
-            clone.querySelectorAll('.rx-chat-block-btn, .rx-rant-persist-badge').forEach((n) => n.remove());
-            user = (clone.textContent || '').trim();
-        }
+        const user = this._readName(userEl);
         const price = (priceEl?.textContent || '').trim();
         if (!user || !price) return false;
         const entry = {
@@ -18861,6 +19130,23 @@ const RantPersist = {
         };
         if (this._cached.some((c) => c.user === entry.user && c.text === entry.text && c.price === entry.price)) return true;
         this._cached.push(entry);
+        this._commit();
+        return true;
+    },
+
+    _readName(el) {
+        if (!el) return '';
+        const clone = el.cloneNode(true);
+        clone.querySelectorAll('.rx-chat-block-btn, .rx-rant-persist-badge').forEach((n) => n.remove());
+        return (clone.textContent || '').trim().slice(0, 200);
+    },
+
+    _sameName(a, b) {
+        return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase();
+    },
+
+    // Save the open video's list and queue the Options copy.
+    _commit() {
         // Cap per-video so one stream can't hog localStorage on its own.
         if (this._cached.length > this._MAX_PER_VIDEO) {
             this._cached.splice(0, this._cached.length - this._MAX_PER_VIDEO);
@@ -18876,7 +19162,84 @@ const RantPersist = {
         }
         // Debounced mirror to chrome.storage.local for the options-page RantStats panel.
         this._scheduleMirrorWrite();
+    },
+
+    // Gifted-sub and raid rows are plain <li> items Rumble clones from its own
+    // templates, with nothing on the <li> to tell them apart, so they are
+    // found by the hooks inside. A mutation root can be the row, hold it, or
+    // sit inside it when Rumble fills the row after adding it.
+    _eventRows(root, key) {
+        const rows = new Set();
+        const scopes = [root];
+        if (root instanceof Element) {
+            const own = root.closest('li');
+            if (own && own !== root) scopes.push(own);
+        }
+        for (const scope of scopes) {
+            for (const hook of Selectors.findAll(key, scope)) {
+                const row = hook.closest('li');
+                if (row && !row.dataset.rxEventCached && row.closest('#chat-history-list, .chat-history')) rows.add(row);
+            }
+        }
+        return rows;
+    },
+
+    // Rumble replays recent chat when it reconnects, and the rows carry no id,
+    // so the same giver with the same count is taken as the same gift.
+    _cacheGift(row) {
+        const user = this._readName(Selectors.find('gift.author', row));
+        const gifts = Number((Selectors.find('gift.count', row)?.textContent || '').replace(/\D/g, ''));
+        // Wait for a later mutation while the row is still being filled in.
+        if (!user || !(gifts > 0)) return false;
+        const count = Math.min(100_000, gifts);
+        if (this._cached.some((c) => c?.kind === 'gift' && this._sameName(c.user, user) && Number(c.gifts) === count)) return true;
+        this._cached.push({
+            kind: 'gift',
+            source: 'chat',
+            user,
+            gifts: count,
+            giftType: (Selectors.find('gift.description', row)?.textContent || '').trim().slice(0, 40),
+            text: '',
+            ts: Date.now(),
+        });
+        this._commit();
         return true;
+    },
+
+    _cacheRaid(row) {
+        if (!Selectors.matches('raid.item', row)) return false;
+        const user = this._readName(Selectors.find('raid.owner', row));
+        // The template ships with a stand-in name until Rumble fills it.
+        if (!user || user === 'creator_name_here') return false;
+        if (this._cached.some((c) => c?.kind === 'raid' && this._sameName(c.user, user))) return true;
+        this._cached.push({
+            kind: 'raid',
+            user,
+            url: this._rumbleUrl(Selectors.find('raid.ownerLink', row)?.getAttribute('href')),
+            text: '',
+            ts: Date.now(),
+        });
+        this._commit();
+        return true;
+    },
+
+    // A raider's channel link is kept only when it points at rumble.com.
+    _rumbleUrl(href) {
+        if (!href) return '';
+        try {
+            const url = new URL(href, location.origin);
+            if (url.protocol !== 'https:' || !/(?:^|\.)rumble\.com$/.test(url.hostname)) return '';
+            return (url.origin + url.pathname).slice(0, 300);
+        } catch { return ''; }
+    },
+
+    _persistEvents(root) {
+        for (const row of this._eventRows(root, 'gift.author')) {
+            if (this._cacheGift(row)) row.dataset.rxEventCached = '1';
+        }
+        for (const row of this._eventRows(root, 'raid.owner')) {
+            if (this._cacheRaid(row)) row.dataset.rxEventCached = '1';
+        }
     },
 
     _persist(root = document) {
@@ -18903,6 +19266,7 @@ const RantPersist = {
             }
             if (!r.dataset.rxRantCached && this._cache(r)) r.dataset.rxRantCached = '1';
         }
+        this._persistEvents(root);
     },
 
     // The watch page names its video by the numeric id Rumble's Live Stream
@@ -18914,7 +19278,8 @@ const RantPersist = {
     },
 
     // Gifted subs the Live Stream API reported for this video join its
-    // archive as kind: 'gift', once each.
+    // archive as kind: 'gift', once each. A gift chat already saved is the
+    // same gift, so it is not filed a second time.
     _mergeObservedGifts() {
         const numeric = this._numericVideoId();
         const key = this._videoKey();
@@ -18923,21 +19288,21 @@ const RantPersist = {
         for (const gift of Object.values(RxLiveObserved.load().gifts)) {
             if (String(gift?.videoId) !== numeric) continue;
             const giftKey = `gift|${gift.purchasedBy}|${gift.totalGifts}|${gift.giftType}`;
-            if (this._cached.some((entry) => entry?.kind === 'gift' && entry.key === giftKey)) continue;
+            const count = Number(gift.totalGifts) || 1;
+            if (this._cached.some((entry) => entry?.kind === 'gift' && (entry.key === giftKey
+                || (entry.source === 'chat' && this._sameName(entry.user, gift.purchasedBy) && Number(entry.gifts) === count)))) continue;
             this._cached.push({
                 kind: 'gift',
                 key: giftKey,
                 user: gift.purchasedBy,
-                gifts: Number(gift.totalGifts) || 1,
+                gifts: count,
                 giftType: gift.giftType || '',
                 text: '',
                 ts: Number(gift.seenAt) || Date.now(),
             });
             added += 1;
         }
-        if (added) {
-            try { RxActivity.setItem(key, JSON.stringify(this._cached)); } catch {}
-        }
+        if (added) this._commit();
         return added;
     },
 
@@ -18989,6 +19354,7 @@ const RantPersist = {
             rant.removeAttribute('data-rx-persisted');
             rant.removeAttribute('data-rx-rant-cached');
         }
+        for (const row of qsa('[data-rx-event-cached]')) row.removeAttribute('data-rx-event-cached');
         for (const badge of qsa('.rx-rant-persist-badge, .rx-rant-export-btn')) badge.remove();
     }
 };
@@ -19888,6 +20254,15 @@ const SponsorBlockRX = {
     // undid. Cleared on destroy so a re-enable behaves like a fresh visit.
     _suppressed: new Set(),
     _noticed: new Set(),
+    // 'community' mode only: segments the user's own server returned for this
+    // video. Held in memory, never written into sponsorSegments, and dropped
+    // on destroy. `_serverSegments` is `_serverRaw` minus copies of segments
+    // already marked locally.
+    _serverRaw: [],
+    _serverSegments: [],
+    _serverVideo: null,
+    _serverNote: '',
+    _sendBusy: false,
 
     _css: `
         .rx-sb-markers {
@@ -19948,6 +20323,19 @@ const SponsorBlockRX = {
             font-size: 10px; padding: 1px 4px;
         }
         .rx-sb-item button { background: transparent; border: none; color: var(--rx-red, #f38ba8); cursor: pointer; }
+        .rx-sb-segment.is-server {
+            background-image: repeating-linear-gradient(90deg, transparent 0 4px, rgba(0,0,0,0.35) 4px 6px);
+        }
+        .rx-sb-server-status { font: 600 10px/1.4 system-ui, sans-serif; color: var(--rx-subtext, #a6adc8); margin-bottom: 6px; }
+        .rx-sb-server-status:empty { display: none; }
+        .rx-sb-item.is-server { opacity: 0.9; }
+        .rx-sb-item .rx-sb-category { color: var(--rx-subtext, #a6adc8); }
+        .rx-sb-tag {
+            border: 1px solid color-mix(in srgb, var(--rx-accent, #89b4fa) 50%, transparent); border-radius: 4px;
+            color: var(--rx-accent, #89b4fa); padding: 1px 5px; font: 700 9px/1.3 system-ui, sans-serif;
+            text-transform: uppercase;
+        }
+        .rx-sb-btn:disabled { opacity: 0.6; cursor: default; }
     `,
 
     _videoKey() {
@@ -19968,6 +20356,142 @@ const SponsorBlockRX = {
         const all = Settings.get('sponsorSegments') || {};
         all[key] = this._segments;
         Settings.set('sponsorSegments', all);
+        // A local edit can make a server copy redundant, or stop it being one.
+        this._mergeServer();
+    },
+
+    // Community mode needs the extension's background worker (userscripts
+    // have none), the mode switched on, and an address. Without all three,
+    // nothing is requested and the feature is exactly the local one.
+    _serverEnabled() {
+        return !!RXPlatform.capabilities?.segmentServer
+            && Settings.get('segmentSkipMode') === 'community'
+            && !!Settings.get('segmentServerUrl');
+    },
+
+    _canSend() {
+        return this._serverEnabled() && !!Settings.get('segmentSubmitterId');
+    },
+
+    _allSegments() {
+        if (!this._serverSegments.length) return this._segments;
+        return [...this._segments, ...this._serverSegments].sort((a, b) => a.start - b.start);
+    },
+
+    // Drops a server segment that repeats a local one (same category, both
+    // ends within a second), so it is neither listed nor skipped twice.
+    _mergeServer() {
+        const local = this._segments;
+        this._serverSegments = this._serverRaw.filter((s) => !local.some((l) =>
+            (l.category || 'sponsor') === s.category
+            && Math.abs(l.start - s.start) < 1
+            && Math.abs(l.end - s.end) < 1));
+    },
+
+    _cleanServerSegments(list) {
+        const shared = new Set(RXSettingsSchema.SEGMENT_SERVER_CATEGORIES);
+        const out = [];
+        for (const s of Array.isArray(list) ? list : []) {
+            if (out.length >= 200) break;
+            const start = Number(s?.start);
+            const end = Number(s?.end);
+            if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end <= start) continue;
+            if (!shared.has(s?.category)) continue;
+            out.push({ start, end, category: s.category, uuid: String(s.uuid || ''), server: true });
+        }
+        return out.sort((a, b) => a.start - b.start);
+    },
+
+    _setServerNote(text) {
+        this._serverNote = text || '';
+        const el = this._panel?.querySelector('.rx-sb-server-status');
+        if (el) el.textContent = this._serverNote;
+    },
+
+    // One lookup per video. A failure only changes the status line; local
+    // segments keep skipping whatever the server does.
+    async _lookupServer() {
+        const videoId = this._videoKey();
+        if (!videoId || this._serverVideo === videoId || !this._serverEnabled()) return;
+        this._serverVideo = videoId;
+        const generation = this._rxLifecycleGeneration;
+        this._setServerNote(rxT('sbServerChecking', 'Checking your segment server…'));
+        let response = null;
+        try {
+            response = await RXPlatform.sendMessage({ action: 'segmentServerLookup', videoId });
+        } catch { response = null; }
+        if (generation !== this._rxLifecycleGeneration || this._videoKey() !== videoId) return;
+        if (response?.ok) {
+            this._serverRaw = this._cleanServerSegments(response.segments);
+            this._mergeServer();
+            this._setServerNote(this._serverRaw.length
+                ? rxT('sbServerFound', 'Segments from your server: {count}', { count: this._serverRaw.length })
+                : rxT('sbServerNone', 'Your server has no segments for this video'));
+        } else {
+            this._serverRaw = [];
+            this._serverSegments = [];
+            this._setServerNote(rxT('sbServerUnreachable', 'Could not reach your segment server'));
+        }
+        this._refreshPanel();
+        const v = qs('video');
+        if (v?.duration) this._renderMarkers(v.duration);
+    },
+
+    _sendOutcome(response) {
+        if (response?.ok) {
+            return rxT('sbSendOk', 'Sent to your server: {count}', { count: Number(response.accepted) || 0 });
+        }
+        switch (response?.reason) {
+            case 'duplicate': return rxT('sbSendDuplicate', 'Your server already has these segments');
+            case 'rejected': return rxT('sbSendRejected', 'Your server turned these segments down');
+            case 'rate-limited': return rxT('sbSendRateLimited', 'Your server asked to slow down. Try again in a minute');
+            case 'invalid': return rxT('sbSendInvalid', 'Your server says these segments are not valid');
+            case 'nothing-to-send': return rxT('sbSendNothing', 'Nothing here your server can take');
+            default: return rxT('sbSendFailed', 'Could not send segments to your server');
+        }
+    },
+
+    // Only ever on a click. Spoiler, loud-noise and flashing-lights segments
+    // have no stock-server category, so they stay on this device.
+    async _sendToServer() {
+        if (this._sendBusy || !this._canSend()) return;
+        const videoId = this._videoKey();
+        if (!videoId) return;
+        const shared = new Set(RXSettingsSchema.SEGMENT_SERVER_CATEGORIES);
+        const segments = this._segments
+            .filter((s) => shared.has(s.category || 'sponsor')
+                && Number.isFinite(s.start) && Number.isFinite(s.end)
+                && s.start >= 0 && s.end > s.start && s.end <= 604800)
+            .slice(0, 200)
+            .map((s) => ({ start: s.start, end: s.end, category: s.category || 'sponsor' }));
+        if (!segments.length) {
+            const text = this._sendOutcome({ ok: false, reason: 'nothing-to-send' });
+            this._setServerNote(text);
+            RxToast.show(text);
+            return;
+        }
+        const v = qs('video');
+        const duration = Number.isFinite(v?.duration) && v.duration > 0 ? Math.min(v.duration, 604800) : 0;
+        const generation = this._rxLifecycleGeneration;
+        const button = this._panel?.querySelector('.rx-sb-send');
+        this._sendBusy = true;
+        if (button) {
+            button.disabled = true;
+            button.textContent = rxT('sbSending', 'Sending…');
+        }
+        let response = null;
+        try {
+            response = await RXPlatform.sendMessage({ action: 'segmentServerSubmit', videoId, duration, segments });
+        } catch { response = null; }
+        if (generation !== this._rxLifecycleGeneration) return;
+        this._sendBusy = false;
+        if (button?.isConnected) {
+            button.disabled = false;
+            button.textContent = rxT('sbSendServer', 'Send to my server');
+        }
+        const text = this._sendOutcome(response);
+        this._setServerNote(text);
+        RxToast.show(text);
     },
 
     _fmt(t) {
@@ -20021,9 +20545,9 @@ const SponsorBlockRX = {
         this._markerEl?.remove();
         const wrap = document.createElement('div');
         wrap.className = 'rx-sb-markers';
-        for (const s of this._segments) {
+        for (const s of this._allSegments()) {
             const seg = document.createElement('div');
-            seg.className = 'rx-sb-segment category-' + (s.category || 'sponsor');
+            seg.className = 'rx-sb-segment category-' + (s.category || 'sponsor') + (s.server ? ' is-server' : '');
             seg.style.left = (s.start / duration * 100) + '%';
             seg.style.width = Math.max(0.3, (s.end - s.start) / duration * 100) + '%';
             seg.title = `${s.category}: ${this._fmt(s.start)} → ${this._fmt(s.end)}`;
@@ -20078,7 +20602,7 @@ const SponsorBlockRX = {
     // hold a currentTime write.
     _evaluateSkip(v) {
         const t = v.currentTime;
-        for (const s of this._segments) {
+        for (const s of this._allSegments()) {
             if (t >= s.start && t < s.end - 0.5) {
                 const key = this._segmentKey(s);
                 if (this._suppressed.has(key)) return;
@@ -20143,7 +20667,7 @@ const SponsorBlockRX = {
         this._refreshSaved();
         const list = this._panel.querySelector('.rx-sb-list');
         list.innerHTML = '';
-        if (!this._segments.length) {
+        if (!this._segments.length && !this._serverSegments.length) {
             list.innerHTML = '<div style="color:var(--rx-subtext0, #6c7086);font-size:11px;padding:4px;">No segments yet. Use Mark Start / Mark End.</div>';
             return;
         }
@@ -20175,6 +20699,23 @@ const SponsorBlockRX = {
             row.append(range, sel, del);
             list.appendChild(row);
         });
+        // Server segments are read-only here: they belong to the server, and
+        // a local copy is made by marking the segment yourself.
+        for (const s of this._serverSegments) {
+            const row = document.createElement('div');
+            row.className = 'rx-sb-item is-server';
+            const range = document.createElement('span');
+            range.style.flex = '1';
+            range.textContent = `${this._fmt(s.start)} → ${this._fmt(s.end)}`;
+            const category = document.createElement('span');
+            category.className = 'rx-sb-category';
+            category.textContent = s.category;
+            const tag = document.createElement('span');
+            tag.className = 'rx-sb-tag';
+            tag.textContent = rxT('sbServerTag', 'Server');
+            row.append(range, category, tag);
+            list.appendChild(row);
+        }
     },
 
     _renderPanel() {
@@ -20196,6 +20737,23 @@ const SponsorBlockRX = {
             <div class="rx-sb-list"></div>`;
         host.prepend(panel);
         this._panel = panel;
+        if (this._serverEnabled()) {
+            panel.querySelector('.rx-sb-title').textContent = rxT('sbTitleServer', 'SponsorBlock (local + your server)');
+            const status = document.createElement('div');
+            status.className = 'rx-sb-server-status';
+            status.setAttribute('role', 'status');
+            status.setAttribute('aria-live', 'polite');
+            status.textContent = this._serverNote;
+            panel.querySelector('.rx-sb-saved').before(status);
+            if (this._canSend()) {
+                const send = document.createElement('button');
+                send.type = 'button';
+                send.className = 'rx-sb-btn rx-sb-send';
+                send.textContent = rxT('sbSendServer', 'Send to my server');
+                send.addEventListener('click', () => { void this._sendToServer(); });
+                panel.querySelector('.rx-sb-actions').appendChild(send);
+            }
+        }
 
         let pending = null;
         panel.querySelector('.rx-sb-start').addEventListener('click', () => {
@@ -20250,6 +20808,7 @@ const SponsorBlockRX = {
         if (!Settings.get(this.id) || !Page.isWatch()) return;
         this._styleEl = injectStyle(this._css, 'rx-sponsorblock-css');
         this._loadSegments();
+        void this._lookupServer();
         waitForFeature(this, 'video', 12000).then(() => this._attachSkip()).catch(() => {});
         waitForFeature(this, '.media-description, .media-description-section', 12000).then(() => {
             setFeatureTimeout(this, () => this._renderPanel(), 800);
@@ -20277,6 +20836,11 @@ const SponsorBlockRX = {
         // fresh visit rather than inheriting what was already skipped.
         this._suppressed.clear();
         this._noticed.clear();
+        this._serverRaw = [];
+        this._serverSegments = [];
+        this._serverVideo = null;
+        this._serverNote = '';
+        this._sendBusy = false;
     }
 };
 
@@ -24592,7 +25156,10 @@ async function boot() {
         // the user-visible toast prompts a reload so the new config actually
         // takes effect. (Hot-reload still works from the in-page modal via
         // the Switch change-handler, which destroys + re-inits per feature.)
-        Settings.onExternalChange((isReset) => {
+        Settings.onExternalChange((isReset, changedKeys) => {
+            // A change whose every key a module applies on the spot needs no
+            // reload, and asking for one would be wrong.
+            if (!isReset && changedKeys?.length && changedKeys.every((key) => RX_LIVE_APPLIED_SETTINGS.has(key))) return;
             try {
                 RxToast.show(isReset
                     ? rxT('toastWasReset', 'RumbleX was reset. Reload to see defaults')
@@ -24982,6 +25549,9 @@ function rxBuildPrivacyReport() {
             ...(settings.discordWebhookUrl
                 ? [`${RXSettingsSchema.redactUrl(settings.discordWebhookUrl)} (User-configured Discord webhook; receives followed-channel name and URL when the notifier fires.)`]
                 : []),
+            ...((RXPlatform.capabilities.segmentServer && settings.segmentSkipMode === 'community' && settings.segmentServerUrl)
+                ? [`${RXSettingsSchema.redactUrl(settings.segmentServerUrl)} (User-run SponsorBlock-compatible segment server; asked about each watched video by a 4-character hash prefix, and sent segments only when you press Send to my server.)`]
+                : []),
         ],
         telemetry: 'none — no analytics, no remote logging, no usage beacons',
         localStorage: {
@@ -25010,6 +25580,9 @@ function rxBuildPrivacyReport() {
             settings.discordWebhookUrl
                 ? 'Channel notifier posts to a user-configured Discord webhook — followed-channel name and URL leave the browser when a watched channel goes live or uploads'
                 : 'No outbound notifier webhook is configured',
+            (RXPlatform.capabilities.segmentServer && settings.segmentSkipMode === 'community' && settings.segmentServerUrl)
+                ? 'SponsorBlock segments are shared with the segment server you entered and nowhere else. Lookups send a short hash prefix, never the Rumble video id; your segments go out only when you press Send to my server, and the submitter id is left out of ordinary exports'
+                : 'SponsorBlock segments stay on this device',
             (settings.encryptedGistSyncToken && settings.encryptedGistSyncId)
                 ? 'Encrypted Gist Sync is configured — payloads are AES-GCM-256 encrypted client-side (PBKDF2-SHA256, 200k iters); passphrase is never stored'
                 : 'Encrypted Gist Sync is not configured',
@@ -25086,6 +25659,10 @@ async function rxRestoreSnapshot(indexOrAt) {
         return { ok: false, reason: 'storage', error: String(e?.message || e) };
     }
 }
+
+// The right-click menu is the service worker's; it asks this page what the
+// click was on (see the rxBlockChannelFromMenu message below).
+RxContextTarget.init();
 
 // Listen for control messages from popup / background / options.
 RXPlatform.onMessage((msg, sender, sendResponse) => {
@@ -25251,6 +25828,17 @@ RXPlatform.onMessage((msg, sender, sendResponse) => {
             RxToast.show(String(msg.text || ''));
             sendResponse({ ok: true });
         } catch (e) { sendResponse({ ok: false, reason: String(e?.message || e) }); }
+        return true;
+    }
+    // "Block this channel from feeds" was chosen in the right-click menu.
+    // Only this page knows which card the menu was opened over.
+    if (msg.action === 'rxBlockChannelFromMenu') {
+        try {
+            sendResponse(ChannelBlocker.blockFromMenu(String(msg.linkUrl || '')));
+        } catch (e) {
+            RxErrorLog.record('ChannelBlocker', e, 'menu');
+            sendResponse({ ok: false, reason: String(e?.message || e) });
+        }
         return true;
     }
     // v3.5.0 — chrome.contextMenus probe. Background SW asks the active
